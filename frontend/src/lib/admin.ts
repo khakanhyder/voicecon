@@ -113,6 +113,30 @@ export interface Overview {
   generated_at: string
 }
 
+/** `/admin/overview/period`: what happened in a chosen window. */
+export interface OverviewPeriod {
+  /** Null start = all time. */
+  start: string | null
+  end: string
+  tz: string
+  granularity: 'day' | 'month'
+  kpis: {
+    new_organizations: number
+    new_users: number
+    calls: number
+    minutes: number
+    failed_calls: number
+    agents_created: number
+    numbers_added: number
+    payment_failures: number
+  }
+  /** Same shape as the revenue summary; balances in it are "now". */
+  revenue: Omit<RevenueSummary, 'days'>
+  /** Local calendar days (or first days of months), zero-filled. */
+  calls_series: { date: string; calls: number; minutes: number }[]
+  signups_series: { date: string; users: number }[]
+}
+
 export interface SettingEntry {
   key: string
   label: string
@@ -834,6 +858,7 @@ export interface AffiliateReferral {
 export const adminApi = {
   me: () => get<ConsoleMe>('/me'),
   overview: () => get<Overview>('/overview'),
+  overviewPeriod: (params: Query) => get<OverviewPeriod>('/overview/period', params),
 
   settings: () => get<SettingsResponse>('/settings'),
   saveSetting: (key: string, value: unknown) => send<SettingEntry>('put', `/settings/${key}`, { value }),

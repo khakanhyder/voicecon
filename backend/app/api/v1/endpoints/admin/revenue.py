@@ -254,112 +254,8 @@ async def revenue_summary(
     _admin=Depends(require_platform_admin),
 ):
     """Cash collected, PAYG spend and unused credit, per currency."""
-    since = utcnow() - timedelta(days=days)
-    per: Dict[str, Dict[str, int]] = defaultdict(
-        lambda: {"subscriptions": 0, "topups": 0, "refunds": 0, "payg_spent": 0, "unused_credit": 0, "negative_balance": 0}
-    )
-
-    paid_at = func.coalesce(Invoice.paid_at, Invoice.created_at)
-    invoice_rows = (
-        await db.execute(
-            # Grouped on the raw column: Postgres refuses a GROUP BY whose
-            # expression carries its own bound parameter.
-            select(Invoice.currency, func.coalesce(func.sum(Invoice.amount_paid), 0))
-            .where(Invoice.status == "paid", Invoice.amount_paid > 0, paid_at >= since)
-            .group_by(Invoice.currency)
-        )
-    ).all()
-    for currency, amount in invoice_rows:
-        per[(currency or "usd").lower()]["subscriptions"] += int((Decimal(amount or 0) * 100).to_integral_value())
-
-    wallet_rows = (
-        await db.execute(
-            select(
-                func.lower(WalletTransaction.currency),
-                WalletTransaction.type,
-                func.coalesce(func.sum(WalletTransaction.amount_cents), 0),
-            )
-            .where(
-                WalletTransaction.created_at >= since,
-                WalletTransaction.type.in_((TXN_TOPUP, TXN_REFUND, TXN_USAGE, TXN_NUMBER_FEE)),
-            )
-            .group_by(func.lower(WalletTransaction.currency), WalletTransaction.type)
-        )
-    ).all()
-    for currency, txn_type, cents in wallet_rows:
-        t = per[currency or "usd"]
-        cents = int(cents or 0)
-        if txn_type == TXN_TOPUP:
-            t["topups"] += cents
-        elif txn_type == TXN_REFUND:
-            t["refunds"] += cents  # negative = money given back
-        else:
-            t["payg_spent"] -= cents  # usage is stored negative
-
-    balance_rows = (
-        await db.execute(
-            select(
-                func.lower(Wallet.currency),
-                func.coalesce(func.sum(case((Wallet.balance_cents > 0, Wallet.balance_cents), else_=0)), 0),
-                func.coalesce(func.sum(case((Wallet.balance_cents < 0, Wallet.balance_cents), else_=0)), 0),
-            ).group_by(func.lower(Wallet.currency))
-        )
-    ).all()
-    for currency, positive, negative in balance_rows:
-        per[currency or "usd"]["unused_credit"] += int(positive or 0)
-        per[currency or "usd"]["negative_balance"] += int(negative or 0)
-
-    # Workspaces that paid anything in the window.
-    payers: Set[uuid.UUID] = set(
-        (
-            await db.execute(
-                select(Invoice.organization_id).where(
-                    Invoice.status == "paid", Invoice.amount_paid > 0, paid_at >= since
-                )
-            )
-        ).scalars().all()
-    )
-    topup_payers: Set[uuid.UUID] = set(
-        (
-            await db.execute(
-                select(WalletTransaction.organization_id).where(
-                    WalletTransaction.type == TXN_TOPUP, WalletTransaction.created_at >= since
-                )
-            )
-        ).scalars().all()
-    )
-
-    currencies = []
-    for currency, t in sorted(per.items()):
-        cash = t["subscriptions"] + t["topups"] + t["refunds"]
-        currencies.append(
-            {
-                "currency": currency,
-                "cash_collected": _money(cash),
-                "subscriptions": _money(t["subscriptions"]),
-                "topups": _money(t["topups"]),
-                "refunds": _money(-t["refunds"]),
-                "payg_spent": _money(t["payg_spent"]),
-                "unused_credit": _money(t["unused_credit"]),
-                "negative_balance": _money(-t["negative_balance"]),
-            }
-        )
-    # The currency with the most cash first, so the cards show the main one.
-    currencies.sort(key=lambda c: (c["cash_collected"], c["unused_credit"]), reverse=True)
-    if not currencies:
-        currencies = [
-            {
-                "currency": "usd", "cash_collected": 0.0, "subscriptions": 0.0, "topups": 0.0,
-                "refunds": 0.0, "payg_spent": 0.0, "unused_credit": 0.0, "negative_balance": 0.0,
-            }
-        ]
-
-    return {
-        "days": days,
-        "currencies": currencies,
-        "paying_workspaces": len(payers | topup_payers),
-        "topup_workspaces": len(topup_payers),
-    }
+    result = await revenue_between(db, since=utcnow() - timedelta(days=days), until=None)
+    return {"days": days, **result}
 
 
 # ---------------------------------------------------------------------------
@@ -518,3 +414,128 @@ async def list_wallets(
     result = paginated(rows[params.offset: params.offset + params.page_size], len(rows), params)
     result["counts"] = counts
     return result
+
+
+def _window(column, since: Optional[datetime], until: Optional[datetime]) -> list:
+    conditions = []
+    if since is not None:
+        conditions.append(column >= since)
+    if until is not None:
+        conditions.append(column < until)
+    return conditions
+
+
+async def revenue_between(
+    db: AsyncSession, *, since: Optional[datetime], until: Optional[datetime]
+) -> Dict[str, Any]:
+    """Money in ``[since, until)`` (either end open), per currency.
+
+    ``unused_credit`` / ``negative_balance`` are balances *now* whatever the
+    window: a balance has no history to slice.
+    """
+    per: Dict[str, Dict[str, int]] = defaultdict(
+        lambda: {"subscriptions": 0, "topups": 0, "refunds": 0, "payg_spent": 0, "unused_credit": 0, "negative_balance": 0}
+    )
+
+    paid_at = func.coalesce(Invoice.paid_at, Invoice.created_at)
+    invoice_window = _window(paid_at, since, until)
+    wallet_window = _window(WalletTransaction.created_at, since, until)
+    invoice_rows = (
+        await db.execute(
+            # Grouped on the raw column: Postgres refuses a GROUP BY whose
+            # expression carries its own bound parameter.
+            select(Invoice.currency, func.coalesce(func.sum(Invoice.amount_paid), 0))
+            .where(Invoice.status == "paid", Invoice.amount_paid > 0, *invoice_window)
+            .group_by(Invoice.currency)
+        )
+    ).all()
+    for currency, amount in invoice_rows:
+        per[(currency or "usd").lower()]["subscriptions"] += int((Decimal(amount or 0) * 100).to_integral_value())
+
+    wallet_rows = (
+        await db.execute(
+            select(
+                func.lower(WalletTransaction.currency),
+                WalletTransaction.type,
+                func.coalesce(func.sum(WalletTransaction.amount_cents), 0),
+            )
+            .where(
+                *wallet_window,
+                WalletTransaction.type.in_((TXN_TOPUP, TXN_REFUND, TXN_USAGE, TXN_NUMBER_FEE)),
+            )
+            .group_by(func.lower(WalletTransaction.currency), WalletTransaction.type)
+        )
+    ).all()
+    for currency, txn_type, cents in wallet_rows:
+        t = per[currency or "usd"]
+        cents = int(cents or 0)
+        if txn_type == TXN_TOPUP:
+            t["topups"] += cents
+        elif txn_type == TXN_REFUND:
+            t["refunds"] += cents  # negative = money given back
+        else:
+            t["payg_spent"] -= cents  # usage is stored negative
+
+    balance_rows = (
+        await db.execute(
+            select(
+                func.lower(Wallet.currency),
+                func.coalesce(func.sum(case((Wallet.balance_cents > 0, Wallet.balance_cents), else_=0)), 0),
+                func.coalesce(func.sum(case((Wallet.balance_cents < 0, Wallet.balance_cents), else_=0)), 0),
+            ).group_by(func.lower(Wallet.currency))
+        )
+    ).all()
+    for currency, positive, negative in balance_rows:
+        per[currency or "usd"]["unused_credit"] += int(positive or 0)
+        per[currency or "usd"]["negative_balance"] += int(negative or 0)
+
+    # Workspaces that paid anything in the window.
+    payers: Set[uuid.UUID] = set(
+        (
+            await db.execute(
+                select(Invoice.organization_id).where(
+                    Invoice.status == "paid", Invoice.amount_paid > 0, *invoice_window
+                )
+            )
+        ).scalars().all()
+    )
+    topup_payers: Set[uuid.UUID] = set(
+        (
+            await db.execute(
+                select(WalletTransaction.organization_id).where(
+                    WalletTransaction.type == TXN_TOPUP, *wallet_window
+                )
+            )
+        ).scalars().all()
+    )
+
+    currencies = []
+    for currency, t in sorted(per.items()):
+        cash = t["subscriptions"] + t["topups"] + t["refunds"]
+        currencies.append(
+            {
+                "currency": currency,
+                "cash_collected": _money(cash),
+                "subscriptions": _money(t["subscriptions"]),
+                "topups": _money(t["topups"]),
+                "refunds": _money(-t["refunds"]),
+                "payg_spent": _money(t["payg_spent"]),
+                "unused_credit": _money(t["unused_credit"]),
+                "negative_balance": _money(-t["negative_balance"]),
+            }
+        )
+    # The currency with the most cash first, so the cards show the main one.
+    currencies.sort(key=lambda c: (c["cash_collected"], c["unused_credit"]), reverse=True)
+    if not currencies:
+        currencies = [
+            {
+                "currency": "usd", "cash_collected": 0.0, "subscriptions": 0.0, "topups": 0.0,
+                "refunds": 0.0, "payg_spent": 0.0, "unused_credit": 0.0, "negative_balance": 0.0,
+            }
+        ]
+
+    return {
+        "currencies": currencies,
+        "paying_workspaces": len(payers | topup_payers),
+        "topup_workspaces": len(topup_payers),
+    }

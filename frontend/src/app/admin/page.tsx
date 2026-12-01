@@ -1,7 +1,8 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import {
   AlertTriangle,
@@ -22,15 +23,28 @@ import {
 } from 'lucide-react'
 import { adminApi } from '@/lib/admin'
 import {
+  DEFAULT_PERIOD,
+  PERIOD_OPTIONS,
+  bucketLabel,
+  periodFromSearch,
+  periodLabel,
+  periodQuery,
+  periodToSearch,
+  toDayString,
+  type Period,
+  type PeriodPreset,
+} from '@/lib/admin-period'
+import {
   AdminButton,
   Callout,
+  FilterSelect,
   PageHeader,
   Panel,
   StatCard,
   StatusBadge,
   formatMoney,
   formatNumber,
-  parseDate,
+  inputClass,
 } from '@/components/admin/ui'
 import { RelativeTime } from '@/components/ui/relative-time'
 
@@ -38,16 +52,13 @@ const BRAND = '#0f7a63'
 
 const SUBSCRIPTION_ORDER = ['active', 'trialing', 'past_due', 'grace', 'expired', 'canceled', 'none']
 
-function shortDay(iso: string) {
-  const d = parseDate(`${iso}T00:00:00`)
-  return d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }) : iso
-}
+type Granularity = 'day' | 'month'
 
-function ChartTooltip({ active, payload, label, unit }: any) {
+function ChartTooltip({ active, payload, label, unit, granularity }: any) {
   if (!active || !payload?.length) return null
   return (
     <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-md">
-      <p className="font-medium text-slate-900">{shortDay(label)}</p>
+      <p className="font-medium text-slate-900">{bucketLabel(label, granularity, true)}</p>
       {payload.map((p: any) => (
         <p key={p.dataKey} className="mt-0.5 text-slate-600">
           <span className="font-semibold tabular-nums text-slate-900">{formatNumber(p.value)}</span> {unit}
@@ -60,7 +71,7 @@ function ChartTooltip({ active, payload, label, unit }: any) {
   )
 }
 
-function DailyBars({ data, dataKey, unit }: { data: any[]; dataKey: string; unit: string }) {
+function PeriodBars({ data, dataKey, unit, granularity }: { data: any[]; dataKey: string; unit: string; granularity: Granularity }) {
   return (
     <div className="h-56">
       <ResponsiveContainer width="100%" height="100%">
@@ -68,7 +79,7 @@ function DailyBars({ data, dataKey, unit }: { data: any[]; dataKey: string; unit
           <CartesianGrid vertical={false} stroke="#eef2f6" />
           <XAxis
             dataKey="date"
-            tickFormatter={shortDay}
+            tickFormatter={(v) => bucketLabel(v, granularity)}
             tick={{ fontSize: 11, fill: '#64748b' }}
             axisLine={false}
             tickLine={false}
@@ -76,11 +87,51 @@ function DailyBars({ data, dataKey, unit }: { data: any[]; dataKey: string; unit
             minTickGap={24}
           />
           <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-          <Tooltip cursor={{ fill: 'rgba(15,122,99,0.06)' }} content={<ChartTooltip unit={unit} />} />
+          <Tooltip cursor={{ fill: 'rgba(15,122,99,0.06)' }} content={<ChartTooltip unit={unit} granularity={granularity} />} />
           <Bar dataKey={dataKey} fill={BRAND} radius={[4, 4, 0, 0]} maxBarSize={28} />
         </BarChart>
       </ResponsiveContainer>
     </div>
+  )
+}
+
+/** The period picker: presets, plus two date fields for a custom range. */
+function PeriodPicker({ period, onChange }: { period: Period; onChange: (p: Period) => void }) {
+  const today = toDayString(new Date())
+  const choose = (preset: PeriodPreset) => {
+    if (preset !== 'custom') return onChange({ preset })
+    // Start a custom range from the last 30 days, then let the admin adjust it.
+    const from = toDayString(new Date(Date.now() - 29 * 86_400_000))
+    onChange({ preset, from: period.from ?? from, to: period.to ?? today })
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <FilterSelect label="Period" value={period.preset} onChange={(v) => choose(v as PeriodPreset)} options={PERIOD_OPTIONS} />
+      {period.preset === 'custom' && (
+        <>
+          <div className="w-40">
+            <input type="date" aria-label="From date" value={period.from ?? ''} max={period.to || today}
+              onChange={(e) => e.target.value && onChange({ ...period, from: e.target.value })}
+              className={inputClass} />
+          </div>
+          <span className="text-sm text-slate-400">to</span>
+          <div className="w-40">
+            <input type="date" aria-label="To date" value={period.to ?? ''} min={period.from} max={today}
+              onChange={(e) => e.target.value && onChange({ ...period, to: e.target.value })}
+              className={inputClass} />
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** A card that opens a related page. */
+function CardLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <Link href={href} className="block rounded-xl transition-shadow hover:shadow-md">
+      {children}
+    </Link>
   )
 }
 
@@ -91,14 +142,30 @@ export default function AdminOverviewPage() {
     refetchInterval: 60_000,
   })
 
-  // Separate query: a failure here leaves the rest of the overview intact.
-  const revenue = useQuery({
-    queryKey: ['admin', 'revenue-summary'],
-    queryFn: () => adminApi.revenueSummary({ days: 30 }),
+  // The period lives in the address bar, so a refresh or a shared link keeps it.
+  const [period, setPeriod] = useState<Period>(DEFAULT_PERIOD)
+  useEffect(() => {
+    setPeriod(periodFromSearch(window.location.search))
+  }, [])
+  const changePeriod = (next: Period) => {
+    setPeriod(next)
+    window.history.replaceState(null, '', `${window.location.pathname}${periodToSearch(next)}`)
+  }
+  const label = periodLabel(period)
+
+  // Separate query: a failure here leaves the "right now" numbers intact.
+  const periodData = useQuery({
+    queryKey: ['admin', 'overview-period', period],
+    queryFn: () => adminApi.overviewPeriod(periodQuery(period)),
+    placeholderData: keepPreviousData,
     refetchInterval: 60_000,
   })
-  const money = revenue.data?.currencies?.[0]
-  const otherCurrencies = (revenue.data?.currencies?.length ?? 0) > 1
+  const p = periodData.data?.kpis
+  const money = periodData.data?.revenue?.currencies?.[0]
+  const otherCurrencies = (periodData.data?.revenue?.currencies?.length ?? 0) > 1
+  const granularity: Granularity = periodData.data?.granularity ?? 'day'
+  const per = granularity === 'month' ? 'month' : 'day'
+  const periodFailed = Boolean(periodData.error)
 
   const k = data?.kpis
   // An unused payment provider (Stripe while Polar is active, or the reverse)
@@ -118,9 +185,13 @@ export default function AdminOverviewPage() {
         title="Overview"
         description="Platform-wide health, growth and anything that needs attention."
         actions={
-          <AdminButton icon={RefreshCw} loading={isFetching && !isLoading} onClick={() => { refetch(); revenue.refetch() }}>
-            Refresh
-          </AdminButton>
+          <div className="flex flex-wrap items-center gap-2">
+            <PeriodPicker period={period} onChange={changePeriod} />
+            <AdminButton icon={RefreshCw} loading={(isFetching && !isLoading) || (periodData.isFetching && !periodData.isLoading)}
+              onClick={() => { refetch(); periodData.refetch() }}>
+              Refresh
+            </AdminButton>
+          </div>
         }
       />
 
@@ -141,69 +212,106 @@ export default function AdminOverviewPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <StatCard label="Monthly recurring revenue" icon={CircleDollarSign} tone="success"
-          value={k ? formatMoney(k.mrr) : '—'} hint="Stripe/Polar subscriptions · excludes PAYG" />
-        <StatCard label="Organizations" icon={Building2}
-          value={k ? formatNumber(k.organizations_total) : '—'}
-          hint={k ? `${k.organizations_suspended} suspended` : undefined} />
-        <StatCard label="Users" icon={Users}
-          value={k ? formatNumber(k.users_total) : '—'}
-          hint={k ? `+${k.users_new_7d} in the last 7 days` : undefined} />
-        <StatCard label="Calls (30 days)" icon={Phone}
-          value={k ? formatNumber(k.calls_30d) : '—'}
-          hint={k ? `${formatNumber(k.minutes_30d)} minutes · ${k.calls_24h} today` : undefined} />
-        <StatCard label="Agents" icon={Bot} value={k ? formatNumber(k.agents_total) : '—'} />
-        <StatCard label="Active phone numbers" icon={Hash}
-          tone={k && k.phone_numbers_on_hold > 0 ? 'warning' : 'default'}
-          value={k ? formatNumber(k.phone_numbers_active) : '—'}
-          hint={k && k.phone_numbers_on_hold > 0 ? `${k.phone_numbers_on_hold} on hold, awaiting release` : undefined} />
-        <StatCard label="Failed calls (24h)" icon={XCircle}
-          tone={k && k.failed_calls_24h > 0 ? 'warning' : 'default'}
-          value={k ? formatNumber(k.failed_calls_24h) : '—'} />
-        <StatCard label="Open payment failures" icon={CreditCard}
-          tone={k && k.open_payment_failures > 0 ? 'danger' : 'default'}
-          value={k ? formatNumber(k.open_payment_failures) : '—'} />
-      </div>
+      {periodFailed && (
+        <div className="mb-4">
+          <Callout tone="warning" title={`Could not load the numbers for ${label}`}>
+            The &ldquo;now&rdquo; numbers below are still current. Try Refresh.
+          </Callout>
+        </div>
+      )}
 
-      <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Link href="/admin/billing?tab=payments" className="block rounded-xl transition-shadow hover:shadow-md">
-          <StatCard label="Cash collected (30 days)" icon={CircleDollarSign} tone="success"
+      <p className="mb-3 text-xs text-slate-500">
+        Showing <span className="font-medium text-slate-700">{label}</span>. Cards marked{' '}
+        <span className="font-medium text-slate-700">now</span> always show the current state.
+      </p>
+
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard label="MRR · now" icon={CircleDollarSign} tone="success"
+          value={k ? formatMoney(k.mrr) : '—'}
+          hint={money
+            ? `Excludes PAYG · ${formatMoney(money.subscriptions, money.currency)} paid in this period`
+            : 'Stripe/Polar subscriptions · excludes PAYG'} />
+        <CardLink href="/admin/organizations">
+          <StatCard label="New organizations" icon={Building2}
+            value={p ? formatNumber(p.new_organizations) : '—'}
+            hint={k ? `${formatNumber(k.organizations_total)} total now · ${k.organizations_suspended} suspended` : undefined} />
+        </CardLink>
+        <CardLink href="/admin/users">
+          <StatCard label="New users" icon={Users}
+            value={p ? formatNumber(p.new_users) : '—'}
+            hint={k ? `${formatNumber(k.users_total)} total now` : undefined} />
+        </CardLink>
+        <CardLink href="/admin/calls">
+          <StatCard label="Calls" icon={Phone}
+            value={p ? formatNumber(p.calls) : '—'}
+            hint={p ? `${formatNumber(p.minutes)} minutes` : undefined} />
+        </CardLink>
+
+        <StatCard label="Agents created" icon={Bot}
+          value={p ? formatNumber(p.agents_created) : '—'}
+          hint={k ? `${formatNumber(k.agents_total)} total now` : undefined} />
+        <CardLink href="/admin/phone-numbers">
+          <StatCard label="Phone numbers added" icon={Hash}
+            tone={k && k.phone_numbers_on_hold > 0 ? 'warning' : 'default'}
+            value={p ? formatNumber(p.numbers_added) : '—'}
+            hint={k
+              ? `${formatNumber(k.phone_numbers_active)} active now${k.phone_numbers_on_hold > 0 ? ` · ${k.phone_numbers_on_hold} on hold` : ''}`
+              : undefined} />
+        </CardLink>
+        <CardLink href="/admin/calls?status=failed">
+          <StatCard label="Failed calls" icon={XCircle}
+            tone={p && p.failed_calls > 0 ? 'warning' : 'default'}
+            value={p ? formatNumber(p.failed_calls) : '—'}
+            hint={k ? `${k.failed_calls_24h} in the last 24 hours` : undefined} />
+        </CardLink>
+        <CardLink href="/admin/billing?tab=failures">
+          <StatCard label="Payment failures" icon={CreditCard}
+            tone={k && k.open_payment_failures > 0 ? 'danger' : 'default'}
+            value={p ? formatNumber(p.payment_failures) : '—'}
+            hint={k ? `${k.open_payment_failures} still open now` : undefined} />
+        </CardLink>
+
+        <CardLink href="/admin/billing?tab=payments">
+          <StatCard label="Cash collected" icon={CircleDollarSign} tone="success"
             value={money ? formatMoney(money.cash_collected, money.currency) : '—'}
             hint={money
               ? `${formatMoney(money.subscriptions, money.currency)} subscriptions · ${formatMoney(money.topups, money.currency)} PAYG${money.refunds > 0 ? ` · −${formatMoney(money.refunds, money.currency)} refunds` : ''}`
-              : revenue.error ? 'Could not load' : undefined} />
-        </Link>
-        <Link href="/admin/billing?tab=wallets" className="block rounded-xl transition-shadow hover:shadow-md">
-          <StatCard label="PAYG spent (30 days)" icon={Phone}
+              : undefined} />
+        </CardLink>
+        <CardLink href="/admin/billing?tab=wallets">
+          <StatCard label="PAYG earned" icon={Phone}
             value={money ? formatMoney(money.payg_spent, money.currency) : '—'}
-            hint="Credit used on calls and numbers" />
-        </Link>
-        <Link href="/admin/billing?tab=wallets" className="block rounded-xl transition-shadow hover:shadow-md">
-          <StatCard label="Unused PAYG credit" icon={Wallet}
+            hint="Credit customers used on calls and numbers" />
+        </CardLink>
+        <CardLink href="/admin/billing?tab=wallets">
+          <StatCard label="Unused PAYG credit · now" icon={Wallet}
             tone={money && money.negative_balance > 0 ? 'warning' : 'default'}
             value={money ? formatMoney(money.unused_credit, money.currency) : '—'}
             hint={money
               ? money.negative_balance > 0
                 ? `${formatMoney(money.negative_balance, money.currency)} owed by wallets below zero`
-                : 'Prepaid, not yet spent'
+                : 'Prepaid, not yet used'
               : undefined} />
-        </Link>
-        <Link href="/admin/billing?tab=wallets" className="block rounded-xl transition-shadow hover:shadow-md">
-          <StatCard label="Paying workspaces (30 days)" icon={Building2}
-            value={revenue.data ? formatNumber(revenue.data.paying_workspaces) : '—'}
-            hint={revenue.data
-              ? `${revenue.data.topup_workspaces} topped up PAYG${otherCurrencies ? ' · other currencies on Billing' : ''}`
+        </CardLink>
+        <CardLink href="/admin/billing?tab=wallets">
+          <StatCard label="Paying workspaces" icon={Building2}
+            value={periodData.data ? formatNumber(periodData.data.revenue.paying_workspaces) : '—'}
+            hint={periodData.data
+              ? `${periodData.data.revenue.topup_workspaces} topped up PAYG${otherCurrencies ? ' · other currencies on Billing' : ''}`
               : undefined} />
-        </Link>
+        </CardLink>
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <Panel title="Calls per day" description="Last 14 days, all organizations">
-          {data ? <DailyBars data={data.calls_daily} dataKey="calls" unit="calls" /> : <div className="h-56 animate-pulse rounded-lg bg-slate-50" />}
+        <Panel title={`Calls per ${per}`} description={`${label}, all organizations`}>
+          {periodData.data
+            ? <PeriodBars data={periodData.data.calls_series} dataKey="calls" unit="calls" granularity={granularity} />
+            : <div className="h-56 animate-pulse rounded-lg bg-slate-50" />}
         </Panel>
-        <Panel title="New sign-ups per day" description="Last 14 days">
-          {data ? <DailyBars data={data.signups_daily} dataKey="users" unit="users" /> : <div className="h-56 animate-pulse rounded-lg bg-slate-50" />}
+        <Panel title={`New sign-ups per ${per}`} description={label}>
+          {periodData.data
+            ? <PeriodBars data={periodData.data.signups_series} dataKey="users" unit="users" granularity={granularity} />
+            : <div className="h-56 animate-pulse rounded-lg bg-slate-50" />}
         </Panel>
       </div>
 
