@@ -17,7 +17,6 @@ from . import (
     operations,
     organizations,
     overview,
-    overview_period,
     revenue,
     settings,
     system,
@@ -28,7 +27,6 @@ from . import (
 router = APIRouter(dependencies=[Depends(require_platform_admin)])
 router.include_router(system.router)
 router.include_router(overview.router)
-router.include_router(overview_period.router)
 router.include_router(settings.router)
 router.include_router(organizations.router)
 router.include_router(users.router)
