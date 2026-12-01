@@ -16,6 +16,7 @@ import {
   Plug,
   RefreshCw,
   Users,
+  Wallet,
   Workflow,
   XCircle,
 } from 'lucide-react'
@@ -90,6 +91,15 @@ export default function AdminOverviewPage() {
     refetchInterval: 60_000,
   })
 
+  // Separate query: a failure here leaves the rest of the overview intact.
+  const revenue = useQuery({
+    queryKey: ['admin', 'revenue-summary'],
+    queryFn: () => adminApi.revenueSummary({ days: 30 }),
+    refetchInterval: 60_000,
+  })
+  const money = revenue.data?.currencies?.[0]
+  const otherCurrencies = (revenue.data?.currencies?.length ?? 0) > 1
+
   const k = data?.kpis
   // An unused payment provider (Stripe while Polar is active, or the reverse)
   // is allowed to have no keys.
@@ -108,7 +118,7 @@ export default function AdminOverviewPage() {
         title="Overview"
         description="Platform-wide health, growth and anything that needs attention."
         actions={
-          <AdminButton icon={RefreshCw} loading={isFetching && !isLoading} onClick={() => refetch()}>
+          <AdminButton icon={RefreshCw} loading={isFetching && !isLoading} onClick={() => { refetch(); revenue.refetch() }}>
             Refresh
           </AdminButton>
         }
@@ -133,7 +143,7 @@ export default function AdminOverviewPage() {
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label="Monthly recurring revenue" icon={CircleDollarSign} tone="success"
-          value={k ? formatMoney(k.mrr) : '—'} hint="Paying Stripe subscriptions" />
+          value={k ? formatMoney(k.mrr) : '—'} hint="Stripe/Polar subscriptions · excludes PAYG" />
         <StatCard label="Organizations" icon={Building2}
           value={k ? formatNumber(k.organizations_total) : '—'}
           hint={k ? `${k.organizations_suspended} suspended` : undefined} />
@@ -154,6 +164,38 @@ export default function AdminOverviewPage() {
         <StatCard label="Open payment failures" icon={CreditCard}
           tone={k && k.open_payment_failures > 0 ? 'danger' : 'default'}
           value={k ? formatNumber(k.open_payment_failures) : '—'} />
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Link href="/admin/billing?tab=payments" className="block rounded-xl transition-shadow hover:shadow-md">
+          <StatCard label="Cash collected (30 days)" icon={CircleDollarSign} tone="success"
+            value={money ? formatMoney(money.cash_collected, money.currency) : '—'}
+            hint={money
+              ? `${formatMoney(money.subscriptions, money.currency)} subscriptions · ${formatMoney(money.topups, money.currency)} PAYG${money.refunds > 0 ? ` · −${formatMoney(money.refunds, money.currency)} refunds` : ''}`
+              : revenue.error ? 'Could not load' : undefined} />
+        </Link>
+        <Link href="/admin/billing?tab=wallets" className="block rounded-xl transition-shadow hover:shadow-md">
+          <StatCard label="PAYG spent (30 days)" icon={Phone}
+            value={money ? formatMoney(money.payg_spent, money.currency) : '—'}
+            hint="Credit used on calls and numbers" />
+        </Link>
+        <Link href="/admin/billing?tab=wallets" className="block rounded-xl transition-shadow hover:shadow-md">
+          <StatCard label="Unused PAYG credit" icon={Wallet}
+            tone={money && money.negative_balance > 0 ? 'warning' : 'default'}
+            value={money ? formatMoney(money.unused_credit, money.currency) : '—'}
+            hint={money
+              ? money.negative_balance > 0
+                ? `${formatMoney(money.negative_balance, money.currency)} owed by wallets below zero`
+                : 'Prepaid, not yet spent'
+              : undefined} />
+        </Link>
+        <Link href="/admin/billing?tab=wallets" className="block rounded-xl transition-shadow hover:shadow-md">
+          <StatCard label="Paying workspaces (30 days)" icon={Building2}
+            value={revenue.data ? formatNumber(revenue.data.paying_workspaces) : '—'}
+            hint={revenue.data
+              ? `${revenue.data.topup_workspaces} topped up PAYG${otherCurrencies ? ' · other currencies on Billing' : ''}`
+              : undefined} />
+        </Link>
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
@@ -194,7 +236,7 @@ export default function AdminOverviewPage() {
         <Panel title="Needs attention" description="Issues across all tenants">
           <ul className="divide-y divide-slate-100 text-sm">
             {[
-              { label: 'Open payment failures', value: k?.open_payment_failures, href: '/admin/billing', icon: CreditCard },
+              { label: 'Open payment failures', value: k?.open_payment_failures, href: '/admin/billing?tab=failures', icon: CreditCard },
               { label: 'Broken integration connections', value: k?.broken_connections, href: '/admin/integrations', icon: Plug },
               { label: 'Failed workflow runs (24h)', value: k?.failed_workflow_runs_24h, href: '/admin/integrations?tab=runs', icon: Workflow },
               { label: 'Failed calls (24h)', value: k?.failed_calls_24h, href: '/admin/calls?status=failed', icon: Phone },

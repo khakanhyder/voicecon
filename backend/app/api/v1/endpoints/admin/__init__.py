@@ -17,6 +17,7 @@ from . import (
     operations,
     organizations,
     overview,
+    revenue,
     settings,
     system,
     users,
@@ -31,6 +32,7 @@ router.include_router(organizations.router)
 router.include_router(users.router)
 router.include_router(billing.router)
 router.include_router(wallet.router)
+router.include_router(revenue.router)
 router.include_router(operations.router)
 router.include_router(notifications.router)
 # Before ``affiliates``: its ``/affiliates/{affiliate_id}`` would swallow ``/affiliates/applications``.

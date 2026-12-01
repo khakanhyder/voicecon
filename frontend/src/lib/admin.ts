@@ -383,6 +383,77 @@ export interface OverageChargeRow {
   created_at: string
 }
 
+export interface PaymentRow {
+  id: string
+  organization_id: string
+  organization_name: string
+  owner_email: string | null
+  /** subscription: a Stripe invoice / Polar order; topup / refund: PAYG wallet; adjustment: staff credit (not cash). */
+  kind: 'subscription' | 'topup' | 'refund' | 'adjustment'
+  provider: string
+  /** Signed: a refund or a credit removal is negative. */
+  amount: number
+  currency: string
+  status: string
+  /** False for rows that are not cash (staff credit, a refunded invoice). */
+  counted: boolean
+  reference: string | null
+  description: string | null
+  link: string | null
+  at: string
+}
+
+export interface PaymentTotals {
+  currency: string
+  collected: number
+  refunded: number
+  net: number
+  payments: number
+  adjustments: number
+}
+
+export interface RevenueCurrency {
+  currency: string
+  cash_collected: number
+  subscriptions: number
+  topups: number
+  refunds: number
+  payg_spent: number
+  unused_credit: number
+  negative_balance: number
+}
+
+export interface RevenueSummary {
+  days: number
+  /** Main currency first. */
+  currencies: RevenueCurrency[]
+  paying_workspaces: number
+  topup_workspaces: number
+}
+
+export type WalletStatus = 'never_paid' | 'empty' | 'low' | 'dormant' | 'active'
+
+export interface WalletRow {
+  organization_id: string
+  organization_name: string
+  organization_active: boolean
+  owner_email: string | null
+  on_payg: boolean
+  plan_name: string | null
+  subscription_status: string | null
+  status: WalletStatus
+  currency: string
+  balance: number
+  total_topped_up: number
+  topups: number
+  total_refunded: number
+  total_spent: number
+  spent_30d: number
+  last_topup_at: string | null
+  last_spend_at: string | null
+  auto_recharge: boolean
+}
+
 export interface BillingEventRow {
   id: string
   organization_id: string
@@ -814,6 +885,10 @@ export const adminApi = {
     send('post', `/billing/payment-failures/${id}/resolve`, { notes }),
   billingEvents: (params: Query) => get<Page<BillingEventRow>>('/billing/events', params),
   reconcile: () => send<{ report: string; changed: number }>('post', '/billing/reconcile'),
+  payments: (params: Query) => get<Page<PaymentRow> & { totals: PaymentTotals[] }>('/billing/payments', params),
+  revenueSummary: (params?: Query) => get<RevenueSummary>('/billing/revenue-summary', params),
+  wallets: (params: Query) =>
+    get<Page<WalletRow> & { counts: Record<WalletStatus, number> }>('/billing/wallets', params),
 
   calls: (params: Query) => get<Page<CallRow>>('/calls', params),
   call: (id: string) => get<CallDetail>(`/calls/${id}`),
