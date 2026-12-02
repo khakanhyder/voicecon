@@ -304,7 +304,12 @@ async def list_subscription_plans(
 class TrialOfferResponse(BaseModel):
     """What a new card-free trial includes, for the public pricing page."""
 
+    #: False when the admin has no plan with "Free trial allowed": no trial starts.
+    available: bool = True
     days: int
+    #: The plan a trial runs on when the customer doesn't pick one that offers it.
+    plan_id: Optional[uuid.UUID] = None
+    plan_name: Optional[str] = None
     #: ``catalog.TRIAL_ENTITLEMENTS`` limits; ``-1`` is unlimited.
     limits: Dict[str, int]
     #: Which checkout the pricing page should name ("stripe" or "polar").
@@ -313,17 +318,30 @@ class TrialOfferResponse(BaseModel):
 
 @public_router.get("/trial-offer", response_model=TrialOfferResponse)
 async def get_trial_offer(db: AsyncSession = Depends(get_db)):
-    """The trial a visitor would get today: the length the admin set on the
-    plan ``POST /billing/trial`` would pick, and the trial's own limits."""
-    days = catalog.DEFAULT_TRIAL_DAYS
-    try:
-        plan = await _get_trial_plan(db, None)
-        days = plan.trial_days or days
-    except HTTPException:
-        pass  # No active plan: still describe the default trial.
+    """The trial a visitor would get today: whether there is one, the plan
+    ``POST /billing/trial`` would pick, the length the admin set, and the
+    trial's own limits."""
+    plan = await trial_service.get_trial_plan(db, None)
+    if plan is not None:
+        days = plan.trial_days or catalog.DEFAULT_TRIAL_DAYS
+    else:
+        # Off: still report the length the admin last saved (it is written to
+        # every plan), so switching the trial back on shows the same number.
+        stored = (
+            await db.execute(
+                select(SubscriptionPlan.trial_days)
+                .where(SubscriptionPlan.is_active == True)  # noqa: E712
+                .order_by(SubscriptionPlan.tier.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        days = stored or catalog.DEFAULT_TRIAL_DAYS
 
     return TrialOfferResponse(
+        available=plan is not None,
         days=days,
+        plan_id=plan.id if plan else None,
+        plan_name=plan.name if plan else None,
         limits={k: int(v) for k, v in catalog.TRIAL_ENTITLEMENTS["limits"].items()},
         payment_provider=providers.active_provider(),
     )

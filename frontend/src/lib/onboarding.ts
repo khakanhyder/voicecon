@@ -153,6 +153,12 @@ export const onboardingService = {
     return data
   },
 
+  /** Whether a free trial is offered, on which plan and for how long. */
+  async getTrialOffer(): Promise<{ available?: boolean; days: number; plan_id?: string | null; plan_name?: string | null }> {
+    const { data } = await apiClient.get('/api/v1/billing/trial-offer')
+    return data
+  },
+
   async getBillingConfig(): Promise<{ publishable_key: string | null; configured: boolean }> {
     const { data } = await apiClient.get('/api/v1/billing/config')
     return data

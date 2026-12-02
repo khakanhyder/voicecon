@@ -266,36 +266,77 @@ function PlanEditor({ plan, catalog, stripeConfigured, onClose }: { plan: Plan; 
   )
 }
 
-/** One trial length for every plan: a trial runs on whichever plan it starts on. */
+/** The plan a trial would start on: the server's rule (highest tier that allows one). */
+function defaultTrialPlan(plans: Plan[]): Plan | null {
+  const offering = plans
+    .filter((p) => p.is_trialable && p.is_active && !p.prepaid)
+    .sort((a, b) => b.tier - a.tier || b.price_monthly - a.price_monthly)
+  return offering[0] ?? null
+}
+
+/**
+ * The free trial: which plan it runs on (or none) and how long it lasts. The
+ * length is written to every plan; a trial runs on one plan.
+ */
 function TrialLengthPanel({ plans }: { plans: Plan[] }) {
   const qc = useQueryClient()
-  const lengths = Array.from(new Set(plans.filter((p) => p.is_trialable).map((p) => p.trial_days)))
-  const current = lengths.length === 1 ? lengths[0] : null
-  const [days, setDays] = useState(current == null ? '' : String(current))
+  const candidates = plans.filter((p) => p.is_active && !p.prepaid)
+  const trialPlans = candidates.filter((p) => p.is_trialable)
+  const current = defaultTrialPlan(plans)
+  // Saving writes the length to every plan, so any plan holds the saved value,
+  // even while no plan offers a trial.
+  const lengths = Array.from(new Set((trialPlans.length ? trialPlans : candidates).map((p) => p.trial_days)))
+  const currentDays = lengths.length === 1 ? lengths[0] : null
+
+  const [planId, setPlanId] = useState(current?.id ?? '')
+  const [days, setDays] = useState(currentDays == null ? '' : String(currentDays))
 
   const n = Number(days)
   const valid = days.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= 365
+  const unchanged = n === currentDays && planId === (current?.id ?? '') && trialPlans.length <= 1
 
   const save = useMutation({
-    mutationFn: () => adminApi.setTrialLength(n),
+    mutationFn: () => adminApi.setTrialLength(n, planId || null),
     onSuccess: (res) => {
-      toast.success(`Free trial set to ${res.days} day${res.days === 1 ? '' : 's'}`)
+      toast.success(
+        res.enabled
+          ? `Free trial: ${res.days} day${res.days === 1 ? '' : 's'} on ${res.plan_name}`
+          : 'Free trials switched off'
+      )
       qc.invalidateQueries({ queryKey: ['admin', 'plans'] })
     },
     onError: (e) => toast.error(errorText(e)),
   })
+
+  let status: string
+  if (!current) status = 'Free trials are off: new workspaces must choose a plan.'
+  else if (trialPlans.length > 1)
+    status = `${trialPlans.map((p) => p.name).join(', ')} all allow a trial (a customer gets the one they picked, otherwise ${current.name}). Saving keeps only the plan selected here.`
+  else status = `New trials run on ${current.name} for ${current.trial_days} day${current.trial_days === 1 ? '' : 's'}.`
 
   return (
     <Panel
       className="mb-6"
       title={
         <span className="flex items-center gap-2">
-          <Clock className="h-4 w-4 text-brand-600" /> Free trial length
+          <Clock className="h-4 w-4 text-brand-600" /> Free trial
         </span>
       }
-      description="How long a new card-free trial lasts, on every plan. Trials that have already started keep their end date; use Extend trial on an organization to change one."
+      description="The plan a new card-free trial runs on and how long it lasts. Trial usage is capped by the trial limits, whatever the plan. Trials that have already started keep their plan and end date; use Extend trial on an organization to change one."
     >
       <div className="flex flex-wrap items-end gap-3">
+        <div className="w-48">
+          <Field label="Trial plan">
+            <select className={`${inputClass} pr-9`} value={planId} onChange={(e) => setPlanId(e.target.value)}>
+              <option value="">No free trial</option>
+              {candidates.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
         <Field label="Days">
           <input
             type="number"
@@ -309,19 +350,13 @@ function TrialLengthPanel({ plans }: { plans: Plan[] }) {
         <AdminButton
           variant="primary"
           loading={save.isPending}
-          disabled={!valid || n === current}
+          disabled={!valid || unchanged}
           onClick={() => save.mutate()}
         >
           Save
         </AdminButton>
-        <p className="pb-2 text-sm text-slate-500">
-          {current != null
-            ? `Currently ${current} day${current === 1 ? '' : 's'}.`
-            : lengths.length > 1
-              ? `Plans currently differ (${lengths.sort((a, b) => a - b).join(', ')} days). Saving sets them all to the same length.`
-              : 'No plan currently offers a free trial.'}
-        </p>
       </div>
+      <p className="mt-3 text-sm text-slate-500">{status}</p>
     </Panel>
   )
 }
@@ -479,7 +514,7 @@ export default function PlansPage() {
         </div>
       )}
 
-      {data && <TrialLengthPanel key={data.plans.map((p) => p.trial_days).join(',')} plans={data.plans} />}
+      {data && <TrialLengthPanel key={data.plans.map((p) => `${p.id}:${p.trial_days}:${p.is_trialable}`).join(',')} plans={data.plans} />}
 
       <div className="grid gap-6 lg:grid-cols-2">
         {isLoading && Array.from({ length: 2 }).map((_, i) => <div key={i} className="h-80 animate-pulse rounded-xl bg-white" />)}

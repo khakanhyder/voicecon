@@ -876,7 +876,13 @@ export const adminApi = {
   syncPlanToPolar: (id: string) => send<Plan>('post', `/plans/${id}/polar-sync`),
   updatePlan: (id: string, body: Partial<Omit<Plan, 'billing'>> & { billing?: Partial<PlanBilling> }) =>
     send<Plan>('patch', `/plans/${id}`, body),
-  setTrialLength: (days: number) => send<{ days: number; plans_updated: number }>('put', '/plans/trial', { days }),
+  /** Trial length on every plan; `plan_id` picks the one plan a trial runs on (`null` = no free trial). */
+  setTrialLength: (days: number, plan_id?: string | null) =>
+    send<{ days: number; plans_updated: number; plan_id: string | null; plan_name: string | null; enabled: boolean }>(
+      'put',
+      '/plans/trial',
+      plan_id === undefined ? { days } : { days, plan_id }
+    ),
 
   paymentFailures: (params: Query) => get<Page<PaymentFailureRow>>('/billing/payment-failures', params),
   overageCharges: (params: Query) => get<Page<OverageChargeRow>>('/billing/overage', params),

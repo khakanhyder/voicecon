@@ -55,6 +55,13 @@ export default function PricingPage() {
     retry: false,
   })
   const trialUsed = entitlements?.trial_used ?? false
+  // Whether the admin offers a trial at all, and on which plan / how long.
+  const { data: trialOffer } = useQuery({
+    queryKey: ['billing', 'trial-offer'],
+    queryFn: onboardingService.getTrialOffer,
+    retry: false,
+  })
+  const trialAvailable = trialOffer?.available !== false
 
   const { data: allPlans = [], isLoading } = useQuery({
     queryKey: QUERY_KEYS.BILLING_PLANS,
@@ -76,7 +83,7 @@ export default function PricingPage() {
   const paygSelected = isPrepaidPlan(activePlan)
   const paygRate = paygPlan?.entitlements?.billing?.per_minute ?? 0
 
-  const trialDays = activePlan?.trial_days ?? FREE_TRIAL_DAYS
+  const trialDays = trialOffer?.days ?? activePlan?.trial_days ?? FREE_TRIAL_DAYS
   // Card copy, prices and the yearly saving all come from the admin's plans.
   const bulletsByPlan = useMemo(() => planCardBullets(plans), [plans])
   const yearlySaving = useMemo(() => yearlySavingPercent(plans), [plans])
@@ -314,7 +321,7 @@ export default function PricingPage() {
       )}
 
       {/* Skip for now — starts the free trial, so only while one is available. */}
-      {!trialUsed && (
+      {!trialUsed && trialAvailable && (
       <div className="mt-12 text-center">
         <button
           type="button"

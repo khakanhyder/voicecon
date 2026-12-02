@@ -354,7 +354,12 @@ class EntitlementService:
         plan = await self._plan_for(db, subscription)
 
         if status in RUNTIME_STATUSES and plan is not None:
-            if status == STATUS_TRIALING:
+            # Grace only ever follows a lapsed trial (the reconciler's
+            # ``_expire_trials`` is the one place it is set). It keeps the
+            # agents running for a few days; it must not unlock the plan: no
+            # card is on file, so the plan's numbers and minutes would be ours
+            # to pay for.
+            if status in (STATUS_TRIALING, STATUS_GRACE):
                 document = catalog.TRIAL_ENTITLEMENTS
             else:
                 document = plan.entitlements or catalog.entitlements_for_plan(plan.slug)

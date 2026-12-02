@@ -100,6 +100,9 @@ async def list_plans(
 
 class TrialLength(BaseModel):
     days: int = Field(..., ge=1, le=365)
+    #: The one plan a trial runs on; ``null`` switches free trials off. Left
+    #: out, which plans offer a trial is not touched.
+    plan_id: Optional[str] = None
 
 
 @router.put("/plans/trial")
@@ -109,25 +112,61 @@ async def set_trial_length(
     db: AsyncSession = Depends(get_db),
     admin=Depends(require_platform_admin),
 ):
-    """Set the free-trial length on every plan at once.
+    """Set the free trial: its length on every plan, and which plan it runs on.
 
-    A trial runs on whichever trialable plan it is started on, so one value for
-    all plans is what "the trial length" means to an operator. Written to every
-    row (trialable or not) so a plan made trialable later already agrees. Not
-    marked ``admin_managed``: the seed job no longer touches ``trial_days``, and
-    flagging the rows would also stop their entitlement backfills. Trials that
-    already started keep their end date; use Extend trial on an organization.
+    A trial runs on whichever trialable plan it is started on, so one length
+    for all plans is what "the trial length" means to an operator. Written to
+    every row (trialable or not) so a plan made trialable later already agrees.
+    Not marked ``admin_managed``: the seed job no longer touches ``trial_days``
+    or an existing row's ``is_trialable``, and flagging the rows would also
+    stop their entitlement backfills. Trials that already started keep their
+    plan and end date; use Extend trial on an organization.
     """
     plans = (await db.execute(select(SubscriptionPlan))).scalars().all()
-    before = sorted({p.trial_days for p in plans})
+    choose_plan = "plan_id" in body.model_fields_set
+    trial_plan: Optional[SubscriptionPlan] = None
+    if choose_plan and body.plan_id is not None:
+        wanted = parse_uuid(body.plan_id, "plan")
+        trial_plan = next((p for p in plans if p.id == wanted), None)
+        if trial_plan is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Plan not found")
+        if not trial_plan.is_active or catalog.is_prepaid(trial_plan.entitlements):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "A free trial can only run on a subscription plan that is on sale.",
+            )
+
+    before = {
+        "days": sorted({p.trial_days for p in plans}),
+        "trial_plans": sorted(p.name for p in plans if p.is_trialable),
+    }
     for plan in plans:
         plan.trial_days = body.days
+        if choose_plan:
+            plan.is_trialable = trial_plan is not None and plan.id == trial_plan.id
+
+    if not choose_plan:
+        summary = f"Set the free trial to {body.days} days on all plans"
+    elif trial_plan is None:
+        summary = "Switched free trials off"
+    else:
+        summary = f"Set the free trial to {body.days} days on {trial_plan.name}"
     audit(db, admin, "plan.trial_length", target_type="plan",
-          summary=f"Set the free trial to {body.days} days on all plans",
-          details={"before": before, "after": body.days}, request=request)
+          target_id=str(trial_plan.id) if trial_plan else None,
+          summary=summary,
+          details={"before": before, "after": {
+              "days": body.days,
+              "trial_plans": sorted(p.name for p in plans if p.is_trialable),
+          }}, request=request)
     await db.commit()
     get_entitlement_service().invalidate_all()
-    return {"days": body.days, "plans_updated": len(plans)}
+    return {
+        "days": body.days,
+        "plans_updated": len(plans),
+        "plan_id": str(trial_plan.id) if trial_plan else None,
+        "plan_name": trial_plan.name if trial_plan else None,
+        "enabled": any(p.is_trialable for p in plans),
+    }
 
 
 class PlanPatch(BaseModel):

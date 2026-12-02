@@ -45,7 +45,12 @@ export interface PrepaidTerms {
 }
 
 export interface TrialOffer {
+  /** False when the admin offers no free trial (older servers leave it out: treat as true). */
+  available?: boolean
   days: number
+  /** The plan a trial runs on when the customer picks one without a trial. */
+  plan_id?: string | null
+  plan_name?: string | null
   limits: Limits
   payment_provider: string | null
 }

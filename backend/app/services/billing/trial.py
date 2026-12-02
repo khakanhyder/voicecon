@@ -162,27 +162,40 @@ async def trial_already_used(
     return "domain_already_trialed" if BLOCK_REPEAT_TRIALS_BY_DOMAIN else None
 
 
+def _offers_trial(plan: Optional[SubscriptionPlan]) -> bool:
+    """Can a trial run on this plan? On sale, ticked "Free trial allowed" in the
+    admin, and a subscription: Pay As You Go has nothing to trial."""
+    return bool(
+        plan is not None
+        and plan.is_active
+        and plan.is_trialable
+        and not catalog.is_prepaid(plan.entitlements)
+    )
+
+
 async def get_trial_plan(
     db: AsyncSession, plan_id: Optional[uuid.UUID]
 ) -> Optional[SubscriptionPlan]:
-    """The plan a free trial is attached to, or ``None`` if the catalog is empty.
+    """The plan a free trial runs on, or ``None`` when no plan offers one.
 
-    Defaults to the *highest* trialable tier, not the cheapest plan. Trials
-    convert on feature discovery: someone who never sees lead scoring or
-    campaigns has no reason to choose the expensive plan, so trialling the cheap
-    one caps our own conversion. Consumption is what actually costs us money,
-    and ``catalog.TRIAL_ENTITLEMENTS`` caps that hard regardless of plan.
+    The requested plan when it offers a trial; otherwise the *highest* plan that
+    does. Trials convert on feature discovery: someone who never sees lead
+    scoring or campaigns has no reason to choose the expensive plan, so
+    trialling the cheap one caps our own conversion. Consumption is what
+    actually costs us money, and ``catalog.TRIAL_ENTITLEMENTS`` caps that hard
+    regardless of plan.
+
+    "Free trial allowed" (``is_trialable``) is the admin's switch, so when no
+    plan has it there is no trial. This used to fall back to the highest tier,
+    which handed out Agency trials while the admin page said none was offered.
     """
     if plan_id is not None:
-        result = await db.execute(
-            select(SubscriptionPlan).where(SubscriptionPlan.id == plan_id)
-        )
-        plan = result.scalar_one_or_none()
+        plan = await db.get(SubscriptionPlan, plan_id)
         # A plan the operator marked non-trialable (or retired) is not something
         # a client gets to trial by naming its id. Fall through to the default
         # rather than erroring — the customer asked for a trial, and there is a
         # perfectly good plan to give them.
-        if plan and plan.is_active and plan.is_trialable:
+        if _offers_trial(plan):
             return plan
         if plan is not None:
             logger.info(
@@ -199,21 +212,8 @@ async def get_trial_plan(
             SubscriptionPlan.is_trialable == True,  # noqa: E712
         )
         .order_by(SubscriptionPlan.tier.desc(), SubscriptionPlan.price_monthly.desc())
-        .limit(1)
     )
-    plan = result.scalar_one_or_none()
-    if plan:
-        return plan
-
-    # No plan is flagged trialable (a database seeded before that column
-    # existed). Fall back to the highest tier rather than refusing the trial.
-    result = await db.execute(
-        select(SubscriptionPlan)
-        .where(SubscriptionPlan.is_active == True)  # noqa: E712
-        .order_by(SubscriptionPlan.tier.desc(), SubscriptionPlan.price_monthly.desc())
-        .limit(1)
-    )
-    return result.scalar_one_or_none()
+    return next((p for p in result.scalars() if _offers_trial(p)), None)
 
 
 async def grant_trial(
@@ -256,7 +256,10 @@ async def grant_trial(
 
     plan = await get_trial_plan(db, plan_id)
     if plan is None:
-        raise TrialUnavailable("no_plan_available", "No subscription plans are available")
+        raise TrialUnavailable(
+            "no_plan_available",
+            "Free trials aren't available right now. Choose a plan to continue.",
+        )
 
     trial_days = plan.trial_days or catalog.DEFAULT_TRIAL_DAYS
     now = datetime.utcnow()

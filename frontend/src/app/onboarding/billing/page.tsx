@@ -57,6 +57,20 @@ const regionNames =
     ? new Intl.DisplayNames(['en'], { type: 'region' })
     : null
 
+
+/**
+ * Whether the admin offers a free trial, and its length. While the answer is
+ * loading (or the lookup fails) the trial stays offered: the server refuses a
+ * trial it doesn't offer anyway.
+ */
+function useTrialOffer() {
+  const { data } = useQuery({
+    queryKey: ['billing', 'trial-offer'],
+    queryFn: onboardingService.getTrialOffer,
+    retry: false,
+  })
+  return { available: data?.available !== false, days: data?.days }
+}
 function countryName(code: string): string {
   if (code === 'US') return 'United States of America'
   return regionNames?.of(code) ?? code
@@ -179,9 +193,11 @@ function CheckoutForm({ config }: { config: BillingConfig }) {
   })
   const trialUsed = entitlements?.trial_used ?? false
   const queryClient = useQueryClient()
+  const trialOffer = useTrialOffer()
+  const trialAvailable = trialOffer.available
 
   // A plan persisted by an older session may predate the field, hence the fallback.
-  const trialDays = selectedPlan?.trial_days ?? FREE_TRIAL_DAYS
+  const trialDays = trialOffer.days ?? selectedPlan?.trial_days ?? FREE_TRIAL_DAYS
 
   const listPrice = selectedPlan
     ? priceFor(billingPeriod, selectedPlan.price_monthly, selectedPlan.price_yearly)
@@ -264,7 +280,11 @@ function CheckoutForm({ config }: { config: BillingConfig }) {
       return
     }
     if (!configured) {
-      toast.error(`Payments are not available yet. Try the ${trialDays}-day free trial instead.`)
+      toast.error(
+        trialAvailable && !trialUsed
+          ? `Payments are not available yet. Try the ${trialDays}-day free trial instead.`
+          : 'Payments are not available yet. Please try again later.'
+      )
       return
     }
     if (hosted) hostedMutation.mutate()
@@ -334,7 +354,9 @@ function CheckoutForm({ config }: { config: BillingConfig }) {
           </div>
           {!configured && (
             <p className="mt-3 rounded-md bg-amber-400/15 px-2.5 py-1.5 text-[11px] text-amber-200">
-              Payments are not available yet. Use the {trialDays}-day free trial below.
+              {trialAvailable && !trialUsed
+                ? `Payments are not available yet. Use the ${trialDays}-day free trial below.`
+                : 'Payments are not available yet. Please try again later.'}
             </p>
           )}
         </div>
@@ -413,7 +435,9 @@ function CheckoutForm({ config }: { config: BillingConfig }) {
         </p>
         {!configured && (
           <p className="mt-2 rounded-md bg-amber-400/15 px-2.5 py-1.5 text-[11px] text-amber-200">
-            Card payments are not available yet. Use the {trialDays}-day free trial below.
+            {trialAvailable && !trialUsed
+              ? `Card payments are not available yet. Use the ${trialDays}-day free trial below.`
+              : 'Card payments are not available yet. Please try again later.'}
           </p>
         )}
       </div>
@@ -461,6 +485,7 @@ function CheckoutForm({ config }: { config: BillingConfig }) {
 
       {/* Actions */}
       <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+        {trialAvailable && (
         <button
           type="button"
           onClick={() => trialMutation.mutate()}
@@ -474,6 +499,7 @@ function CheckoutForm({ config }: { config: BillingConfig }) {
             ? 'Starting…'
             : `Try voicecon for ${trialDays} days`}
         </button>
+        )}
         <button
           type="button"
           onClick={handleGetStarted}
@@ -487,11 +513,13 @@ function CheckoutForm({ config }: { config: BillingConfig }) {
             : 'Get Started'}
         </button>
       </div>
+      {trialAvailable && (
       <p className="mt-3 text-[11px] text-slate-400">
         {trialUsed
           ? 'Your free trial has already been used — a free trial is available once per account. Choose a plan to continue.'
           : 'The free trial needs no card and never charges you. When it ends, choose a plan to keep your agents running.'}
       </p>
+      )}
     </div>
   )
 }
@@ -514,12 +542,15 @@ function PrepaidCheckout() {
     retry: false,
   })
   const trialUsed = entitlements?.trial_used ?? false
+  const trialOffer = useTrialOffer()
+  const trialAvailable = trialOffer.available
+  const trialDays = trialOffer.days ?? FREE_TRIAL_DAYS
 
   const trialMutation = useMutation({
     mutationFn: () => onboardingService.startTrial({}),
     onSuccess: () => {
       finish()
-      toast.success(`Your ${FREE_TRIAL_DAYS}-day free trial has started!`)
+      toast.success(`Your ${trialDays}-day free trial has started!`)
       router.push('/dashboard')
     },
     onError: (err: any) => toast.error(getErrorMessage(err)),
@@ -580,7 +611,7 @@ function PrepaidCheckout() {
         ) : isError || !wallet || !wallet.available ? (
           <p className="rounded-lg border border-yellow-200 bg-yellow-50 p-3 text-sm text-yellow-800">
             {selectedPlan.name} is not available right now. Choose another plan
-            {trialUsed ? '.' : ', or start the free trial below.'}
+            {trialUsed || !trialAvailable ? '.' : ', or start the free trial below.'}
           </p>
         ) : !agree ? (
           <p className="text-sm text-slate-500">Accept the agreement above to choose an amount and pay.</p>
@@ -603,6 +634,7 @@ function PrepaidCheckout() {
         )}
       </div>
 
+      {trialAvailable && (
       <div className="mt-5">
         <button
           type="button"
@@ -615,7 +647,7 @@ function PrepaidCheckout() {
             ? 'Free trial already used'
             : trialMutation.isPending
               ? 'Starting…'
-              : `Try voicecon for ${FREE_TRIAL_DAYS} days first`}
+              : `Try voicecon for ${trialDays} days first`}
         </button>
         <p className="mt-3 text-[11px] text-slate-400">
           {trialUsed
@@ -623,6 +655,7 @@ function PrepaidCheckout() {
             : 'The free trial needs no card and never charges you. You can add credit at any time afterwards.'}
         </p>
       </div>
+      )}
     </div>
   )
 }
