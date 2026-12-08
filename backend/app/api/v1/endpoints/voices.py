@@ -72,22 +72,24 @@ def _http_error(error: ProviderError, own_key: bool) -> HTTPException:
             status.HTTP_429_TOO_MANY_REQUESTS,
             "The voice provider is busy. Please try again in a moment.",
         )
-    if isinstance(error, AuthenticationError) and "payment" in str(error).lower():
+    if isinstance(error, AuthenticationError) and "payment" in str(error).lower() and own_key:
         # The provider answers an unpaid account the same way as a bad key.
-        whose = "the account that API key belongs to" if own_key else "the voice provider account"
+        # Only the customer's OWN key is theirs to fix, so only then say why.
         return HTTPException(
-            status.HTTP_402_PAYMENT_REQUIRED if own_key else status.HTTP_502_BAD_GATEWAY,
-            f"The voice could not be played because {whose} has an unpaid invoice.",
+            status.HTTP_402_PAYMENT_REQUIRED,
+            "The voice could not be played because the account that API key belongs to has an unpaid invoice.",
         )
     if isinstance(error, AuthenticationError) and own_key:
         return HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "The voice provider rejected that API key. Check that it is correct and allowed to use text to speech.",
         )
-    logger.error(f"Voice provider error: {error}")
+    # Includes Voicecon's own provider account being unpaid or out of quota:
+    # the real reason goes to the log for us, never to the customer.
+    logger.error(f"Voice provider error (own_key={own_key}): {error}")
     return HTTPException(
         status.HTTP_502_BAD_GATEWAY,
-        "The voice provider could not be reached. Please try again.",
+        "Voice samples can't be played right now. Please try again in a few minutes.",
     )
 
 
