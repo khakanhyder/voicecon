@@ -8,12 +8,16 @@
   account, whatever their newsletter choice.
 * ``GET  /admin/emails/campaigns`` — what was sent, by whom, to how many.
 * ``POST /admin/emails/preview`` — the email as it will look, sent nowhere.
+* ``/admin/emails/drafts`` — newsletters saved to finish later (list, save,
+  update, delete); ``draft_id`` on the newsletter send turns one into the
+  sent record.
 """
 from __future__ import annotations
 
 import csv
 import io
 import logging
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -24,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.admin import audit, require_platform_admin
 from app.database import get_db
-from app.models.email_campaign import KIND_DIRECT, KIND_NEWSLETTER, EmailCampaign
+from app.models.email_campaign import KIND_DIRECT, KIND_NEWSLETTER, STATUS_DRAFT, EmailCampaign
 from app.models.user import User
 from app.services.email import newsletter
 from app.services.email.service import email_service
@@ -72,6 +76,32 @@ class PreviewRequest(MessageRequest):
 class NewsletterRequest(MessageRequest):
     #: Send only to the signed-in admin, to check how it looks.
     test: bool = False
+    #: The saved draft being sent, if any: it becomes the sent record.
+    draft_id: Optional[str] = None
+
+
+class DraftRequest(BaseModel):
+    """A newsletter saved to finish later: nothing has to be filled in yet."""
+
+    subject: str = Field("", max_length=200)
+    preview: Optional[str] = Field(None, max_length=200)
+    body: str = Field("", max_length=20000)
+
+    @field_validator("subject")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        return " ".join(value.split())
+
+    @field_validator("preview")
+    @classmethod
+    def _preview_one_line(cls, value: Optional[str]) -> Optional[str]:
+        value = " ".join((value or "").split())
+        return value or None
+
+    @field_validator("body")
+    @classmethod
+    def _something_written(cls, value: str) -> str:
+        return value.strip("\n\r ")
 
 
 def _subscriber_view(user: User) -> dict:
@@ -188,7 +218,8 @@ async def list_campaigns(
     params: PageParams = Depends(),
     db: AsyncSession = Depends(get_db),
 ):
-    filters = []
+    # Drafts have their own list: this one is what was sent.
+    filters = [EmailCampaign.status != STATUS_DRAFT]
     if kind:
         filters.append(EmailCampaign.kind == kind)
     if user_id:
@@ -227,6 +258,7 @@ async def send_newsletter(
             )
         return {"test": True, "sent_to": admin.email}
 
+    draft = await _draft(db, payload.draft_id) if payload.draft_id else None
     count = await newsletter.subscriber_count(db)
     if count == 0:
         raise HTTPException(
@@ -234,7 +266,12 @@ async def send_newsletter(
             detail="Nobody has opted in to newsletters yet, so there is no one to send it to.",
         )
     campaign = await newsletter.create_newsletter(
-        db, subject=payload.subject, body=payload.body, sent_by=admin.id, preview=payload.preview
+        db,
+        subject=payload.subject,
+        body=payload.body,
+        sent_by=admin.id,
+        preview=payload.preview,
+        draft=draft,
     )
     audit(
         db, admin, "newsletter.send", target_type="email_campaign", target_id=campaign.id,
@@ -285,3 +322,86 @@ async def preview_email(payload: PreviewRequest, admin=Depends(require_platform_
     build = newsletter.build_newsletter if payload.kind == KIND_NEWSLETTER else newsletter.build_direct
     message = build(admin, payload.subject, payload.body, payload.preview)
     return {"subject": message.subject, "html": message.html, "text": message.text}
+
+
+# ---------------------------------------------------------------------------
+# Drafts
+# ---------------------------------------------------------------------------
+
+
+async def _draft(db: AsyncSession, draft_id: str) -> EmailCampaign:
+    draft = await db.get(EmailCampaign, parse_uuid(draft_id, "draft"))
+    if draft is None or draft.status != STATUS_DRAFT or draft.kind != KIND_NEWSLETTER:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This draft no longer exists. It may have been sent or deleted.",
+        )
+    return draft
+
+
+def _check_draft(payload: DraftRequest) -> None:
+    if not (payload.subject or payload.body or payload.preview):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Write a subject or a message before saving.",
+        )
+
+
+@router.get("/emails/drafts")
+async def list_drafts(db: AsyncSession = Depends(get_db)):
+    rows = (
+        await db.execute(
+            select(EmailCampaign, User.email)
+            .outerjoin(User, User.id == EmailCampaign.created_by)
+            .where(EmailCampaign.status == STATUS_DRAFT, EmailCampaign.kind == KIND_NEWSLETTER)
+            .order_by(EmailCampaign.created_at.desc())
+            .limit(100)
+        )
+    ).all()
+    return {"items": [_campaign_view(c, saver) for c, saver in rows]}
+
+
+@router.post("/emails/drafts")
+async def create_draft(
+    payload: DraftRequest,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_platform_admin),
+):
+    _check_draft(payload)
+    draft = EmailCampaign(
+        kind=KIND_NEWSLETTER,
+        status=STATUS_DRAFT,
+        subject=payload.subject,
+        preview=payload.preview,
+        body=payload.body,
+        created_by=admin.id,
+    )
+    db.add(draft)
+    await db.commit()
+    return _campaign_view(draft, admin.email)
+
+
+@router.put("/emails/drafts/{draft_id}")
+async def update_draft(
+    draft_id: str,
+    payload: DraftRequest,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_platform_admin),
+):
+    _check_draft(payload)
+    draft = await _draft(db, draft_id)
+    draft.subject = payload.subject
+    draft.preview = payload.preview
+    draft.body = payload.body
+    # For a draft, created_at is when it was last saved, and by whom.
+    draft.created_at = datetime.utcnow()
+    draft.created_by = admin.id
+    await db.commit()
+    return _campaign_view(draft, admin.email)
+
+
+@router.delete("/emails/drafts/{draft_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_draft(draft_id: str, db: AsyncSession = Depends(get_db)):
+    draft = await _draft(db, draft_id)
+    await db.delete(draft)
+    await db.commit()

@@ -321,3 +321,72 @@ class TestRoleWording:
         }
         html, text, *_ = templates.render_member_joined_email(**kwargs)
         assert "as an <strong>owner</strong>" in html and "as an owner." in text
+
+
+class TestDrafts:
+    """Saved newsletter drafts (2026-12-11): a Save button in the console."""
+
+    async def test_save_update_list_and_delete(self, db):
+        from fastapi import HTTPException
+
+        from app.api.v1.endpoints.admin import emails as ep
+
+        admin = await make_user(db, "admin@example.com")
+        saved = await ep.create_draft(ep.DraftRequest(subject=" Half  done ", body="# Hi"), db, admin)
+        assert saved["status"] == "draft" and saved["subject"] == "Half done"
+
+        updated = await ep.update_draft(
+            saved["id"], ep.DraftRequest(subject="Done", preview="Peek", body="Body"), db, admin
+        )
+        assert (updated["id"], updated["subject"], updated["preview"]) == (saved["id"], "Done", "Peek")
+
+        listed = (await ep.list_drafts(db))["items"]
+        assert [d["id"] for d in listed] == [saved["id"]]
+        # Drafts are not in the list of what was sent.
+        sent = await ep.list_campaigns(kind=None, user_id=None, params=_page(), db=db)
+        assert sent["total"] == 0
+
+        await ep.delete_draft(saved["id"], db)
+        assert (await ep.list_drafts(db))["items"] == []
+        with pytest.raises(HTTPException):
+            await ep.update_draft(saved["id"], ep.DraftRequest(subject="x"), db, admin)
+
+    async def test_an_empty_draft_is_refused(self, db):
+        from fastapi import HTTPException
+
+        from app.api.v1.endpoints.admin import emails as ep
+
+        admin = await make_user(db)
+        with pytest.raises(HTTPException) as err:
+            await ep.create_draft(ep.DraftRequest(subject="  ", body="\n\n"), db, admin)
+        assert err.value.status_code == 400
+
+    async def test_sending_a_draft_turns_it_into_the_sent_record(self, db, monkeypatch):
+        from fastapi import HTTPException
+
+        from app.api.v1.endpoints.admin import emails as ep
+
+        async def no_background_send(campaign_id):
+            return None
+
+        monkeypatch.setattr(newsletter, "_send_newsletter_task", no_background_send)
+        admin = await make_user(db)
+        await make_user(db, opted_in=True)
+        draft = await ep.create_draft(ep.DraftRequest(subject="Draft", body="Old"), db, admin)
+        row = await ep._draft(db, draft["id"])
+
+        sent = await newsletter.create_newsletter(
+            db, subject="Final", body="New", sent_by=admin.id, preview="P", draft=row
+        )
+        assert str(sent.id) == draft["id"]
+        assert (sent.status, sent.subject, sent.body, sent.recipient_count) == ("sending", "Final", "New", 1)
+        assert (await ep.list_drafts(db))["items"] == []
+        # It can't be sent a second time as a draft.
+        with pytest.raises(HTTPException):
+            await ep._draft(db, draft["id"])
+
+
+def _page():
+    from app.api.v1.endpoints.admin._common import PageParams
+
+    return PageParams(page=1, page_size=25)

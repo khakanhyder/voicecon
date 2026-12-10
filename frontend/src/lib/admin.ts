@@ -839,7 +839,7 @@ export interface NewsletterSubscriber {
   created_at: string | null
 }
 
-export type EmailCampaignStatus = 'sending' | 'sent' | 'partial' | 'failed'
+export type EmailCampaignStatus = 'draft' | 'sending' | 'sent' | 'partial' | 'failed'
 
 export interface EmailCampaign {
   id: string
@@ -931,7 +931,14 @@ export const adminApi = {
     send<EmailPreview>('post', '/emails/preview', body),
   emailCampaigns: (params: Query) => get<Page<EmailCampaign>>('/emails/campaigns', params),
   /** `test`: send only to the signed-in admin, as a preview. */
-  sendNewsletter: (body: EmailMessageBody & { test?: boolean }) =>
+  /** Saved newsletter drafts, newest first. For a draft, `created_at` is when it was last saved. */
+  emailDrafts: () => get<{ items: EmailCampaign[] }>('/emails/drafts'),
+  /** Save a newsletter draft: a new one, or update `id`. */
+  saveEmailDraft: (body: EmailMessageBody, id?: string | null) =>
+    id ? send<EmailCampaign>('put', `/emails/drafts/${id}`, body) : send<EmailCampaign>('post', '/emails/drafts', body),
+  deleteEmailDraft: (id: string) => send<void>('delete', `/emails/drafts/${id}`),
+  /** `draft_id`: the saved draft being sent; it becomes the sent record. */
+  sendNewsletter: (body: EmailMessageBody & { test?: boolean; draft_id?: string | null }) =>
     send<EmailCampaign | { test: true; sent_to: string }>('post', '/emails/newsletter', body),
 
   plans: () =>

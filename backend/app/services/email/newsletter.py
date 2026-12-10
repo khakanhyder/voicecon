@@ -35,6 +35,7 @@ from app.models.email_campaign import (
     KIND_NEWSLETTER,
     STATUS_FAILED,
     STATUS_PARTIAL,
+    STATUS_SENDING,
     STATUS_SENT,
     EmailCampaign,
 )
@@ -225,17 +226,23 @@ async def create_newsletter(
     body: str,
     sent_by: Optional[uuid.UUID],
     preview: Optional[str] = None,
+    draft: Optional[EmailCampaign] = None,
 ) -> EmailCampaign:
-    """Log a newsletter and start sending it in the background. Commits."""
-    campaign = EmailCampaign(
-        kind=KIND_NEWSLETTER,
-        subject=subject,
-        preview=preview or None,
-        body=body,
-        recipient_count=await subscriber_count(db),
-        created_by=sent_by,
-    )
-    db.add(campaign)
+    """Log a newsletter and start sending it in the background. Commits.
+
+    ``draft``: a saved draft being sent. It becomes the sent record, so it
+    leaves the drafts list.
+    """
+    campaign = draft or EmailCampaign(kind=KIND_NEWSLETTER)
+    campaign.subject = subject
+    campaign.preview = preview or None
+    campaign.body = body
+    campaign.status = STATUS_SENDING
+    campaign.recipient_count = await subscriber_count(db)
+    campaign.created_by = sent_by
+    campaign.created_at = datetime.utcnow()
+    if draft is None:
+        db.add(campaign)
     await db.commit()
     task = asyncio.get_running_loop().create_task(_send_newsletter_task(campaign.id))
     _tasks.add(task)

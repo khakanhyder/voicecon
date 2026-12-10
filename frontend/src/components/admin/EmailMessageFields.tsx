@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Bold, Heading1, Heading2, Link2, List, Monitor, MousePointerClick, Smartphone } from 'lucide-react'
 import { AdminButton, Dialog, Field, errorText, inputClass } from '@/components/admin/ui'
@@ -19,6 +19,131 @@ export function messageProblem(m: EmailMessageBody): string | null {
   if (!m.body.trim()) return 'Write the message.'
   if (m.body.length > BODY_MAX) return `Keep the message under ${BODY_MAX.toLocaleString()} characters.`
   return null
+}
+
+export const EMPTY_MESSAGE: EmailMessageBody = { subject: '', preview: '', body: '' }
+
+const DRAFT_PREFIX = 'voicecon:admin:email-draft:'
+
+function isBlank(m: EmailMessageBody): boolean {
+  return !m.subject.trim() && !(m.preview ?? '').trim() && !m.body.trim()
+}
+
+type Stored = { message: EmailMessageBody; id: string | null }
+
+function readDraft(key: string): Stored {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(DRAFT_PREFIX + key) || 'null')
+    if (!raw || typeof raw !== 'object') return { message: EMPTY_MESSAGE, id: null }
+    const text = (v: unknown) => (typeof v === 'string' ? v : '')
+    return {
+      message: { subject: text(raw.subject), preview: text(raw.preview), body: text(raw.body) },
+      id: text(raw.id) || null,
+    }
+  } catch {
+    return { message: EMPTY_MESSAGE, id: null }
+  }
+}
+
+/**
+ * A message that survives a page refresh: kept in this browser's storage
+ * under `key` while it is written, and removed once it is sent or cleared.
+ * `key` null (no recipient yet) keeps nothing.
+ */
+export function useEmailDraft(key: string | null) {
+  const [message, setMessage] = useState<EmailMessageBody>(EMPTY_MESSAGE)
+  // The draft saved on the server that this message is a copy of, if any.
+  const [draftId, setDraftId] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  const loaded = useRef<string | null>(null)
+
+  useEffect(() => {
+    loaded.current = key
+    const draft = key ? readDraft(key) : { message: EMPTY_MESSAGE, id: null }
+    setMessage(draft.message)
+    setDraftId(draft.id)
+    setSaved(!isBlank(draft.message))
+  }, [key])
+
+  const latest = useRef({ message, draftId })
+  latest.current = { message, draftId }
+
+  const write = (m: EmailMessageBody, id: string | null) => {
+    if (!key || loaded.current !== key) return
+    try {
+      if (isBlank(m) && !id) {
+        window.localStorage.removeItem(DRAFT_PREFIX + key)
+        setSaved(false)
+      } else {
+        window.localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify({ ...m, id }))
+        setSaved(!isBlank(m))
+      }
+    } catch {
+      // Storage full or blocked: the draft just isn't kept.
+    }
+  }
+
+  // Typing is kept after a short pause.
+  useEffect(() => {
+    if (!key || loaded.current !== key) return
+    const t = setTimeout(() => write(latest.current.message, latest.current.draftId), 400)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, message])
+
+  /** Which saved draft is open is kept at once, so a quick refresh never loses it. */
+  const linkDraft = (id: string | null) => {
+    setDraftId(id)
+    write(latest.current.message, id)
+  }
+
+  const clear = () => {
+    setMessage(EMPTY_MESSAGE)
+    setDraftId(null)
+    setSaved(false)
+    if (key) {
+      try {
+        window.localStorage.removeItem(DRAFT_PREFIX + key)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /** Load a message (a saved draft, or a sent email to reuse). */
+  const load = (next: EmailMessageBody, id: string | null) => {
+    const m = { ...EMPTY_MESSAGE, ...next, preview: next.preview ?? '' }
+    setMessage(m)
+    setDraftId(id)
+    write(m, id)
+  }
+
+  return { message, setMessage, draftId, setDraftId: linkDraft, load, saved, clear, isBlank: isBlank(message) }
+}
+
+/** Same subject, preview line and message? */
+export function sameMessage(a: EmailMessageBody, b: EmailMessageBody): boolean {
+  // The server keeps subject and preview as one line with single spaces.
+  const line = (v: string | undefined) => (v ?? '').split(/\s+/).filter(Boolean).join(' ')
+  return line(a.subject) === line(b.subject) && line(a.preview) === line(b.preview) && a.body.trim() === b.body.trim()
+}
+
+/** "Draft saved · Clear" for a message box. */
+export function DraftStatus({ saved, onClear, disabled }: { saved: boolean; onClear: () => void; disabled?: boolean }) {
+  if (!saved) return null
+  return (
+    <span className="text-xs text-slate-500">
+      Draft saved in this browser ·{' '}
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => window.confirm('Clear this draft? What you wrote will be removed.') && onClear()}
+        className="font-medium text-slate-600 underline hover:text-slate-900 disabled:opacity-50"
+      >
+        Clear
+      </button>
+    </span>
+  )
 }
 
 type Edit = { text: string; start: number; end: number }

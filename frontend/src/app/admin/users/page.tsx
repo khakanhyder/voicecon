@@ -5,8 +5,14 @@ import Link from 'next/link'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { BadgeCheck, Ban, Mail, Send, Unlock, LogOut, PlayCircle, RotateCcw, ShieldCheck, ShieldOff, Trash2 } from 'lucide-react'
-import { adminApi, type EmailMessageBody, type UserDetail, type UserRow } from '@/lib/admin'
-import { EmailMessageFields, EmailPreviewButton, messageProblem } from '@/components/admin/EmailMessageFields'
+import { adminApi, type UserDetail, type UserRow } from '@/lib/admin'
+import {
+  DraftStatus,
+  EmailMessageFields,
+  EmailPreviewButton,
+  messageProblem,
+  useEmailDraft,
+} from '@/components/admin/EmailMessageFields'
 import {
   AdminButton,
   Badge,
@@ -104,12 +110,14 @@ function DeleteUserDialog({ user, onClose, onDeleted }: { user: UserRow | null; 
 }
 
 function EmailUserDialog({ user, onClose }: { user: UserDetail | null; onClose: () => void }) {
-  const [message, setMessage] = useState<EmailMessageBody>({ subject: '', preview: '', body: '' })
+  // One draft per person, so a half-written email to someone waits for you.
+  const draft = useEmailDraft(user ? `direct:${user.id}` : null)
+  const { message, setMessage } = draft
   const send = useMutation({
     mutationFn: (u: UserDetail) => adminApi.emailUser(u.id, message),
     onSuccess: (_r, u) => {
       toast.success(`Email sent to ${u.email}`)
-      setMessage({ subject: '', preview: '', body: '' })
+      draft.clear()
       onClose()
     },
     onError: (e) => toast.error(errorText(e)),
@@ -129,8 +137,9 @@ function EmailUserDialog({ user, onClose }: { user: UserDetail | null; onClose: 
       }
       footer={
         <>
-          <span className="mr-auto">
+          <span className="mr-auto flex flex-wrap items-center gap-3">
             <EmailPreviewButton message={message} kind="direct" disabled={!!problem || send.isPending} />
+            <DraftStatus saved={draft.saved} onClear={draft.clear} disabled={send.isPending} />
           </span>
           <AdminButton variant="ghost" disabled={send.isPending} onClick={onClose}>Cancel</AdminButton>
           <AdminButton variant="primary" icon={Send} loading={send.isPending} disabled={!!problem} onClick={() => user && send.mutate(user)}>

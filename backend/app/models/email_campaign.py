@@ -24,6 +24,9 @@ from app.database import Base
 KIND_NEWSLETTER = "newsletter"
 KIND_DIRECT = "direct"
 
+#: Written and saved from the console, not sent yet (newsletters only).
+#: ``created_at`` is then when it was last saved.
+STATUS_DRAFT = "draft"
 STATUS_SENDING = "sending"
 STATUS_SENT = "sent"
 #: Finished, but some copies could not be delivered.
@@ -43,7 +46,7 @@ class EmailCampaign(Base):
     #: What the admin wrote: plain text with light formatting (headings,
     #: bullets, links, buttons), see ``templates.FORMATTING_HELP``.
     body: Mapped[str] = mapped_column(Text, nullable=False)
-    #: sending | sent | partial | failed
+    #: draft | sending | sent | partial | failed
     status: Mapped[str] = mapped_column(String(20), default=STATUS_SENDING, nullable=False)
 
     #: The one recipient of a direct email.
