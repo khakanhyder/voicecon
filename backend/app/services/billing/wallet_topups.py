@@ -34,7 +34,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models.subscription import SOURCE_WALLET, STATUS_ACTIVE, Subscription
+from app.models.subscription import (
+    SOURCE_TRIAL,
+    SOURCE_WALLET,
+    STATUS_ACTIVE,
+    STATUS_GRACE,
+    STATUS_TRIALING,
+    Subscription,
+)
 from app.models.user import Organization, User
 from app.models.wallet import TXN_REFUND, TXN_TOPUP, Wallet, WalletTransaction
 from app.services.billing import catalog, events, prepaid, providers
@@ -60,6 +67,20 @@ AUTO_RECHARGE_COOLDOWN = timedelta(minutes=10)
 AUTO_RECHARGE_RETRY_AFTER = timedelta(hours=24)
 #: Consecutive declines after which auto-recharge switches itself off.
 AUTO_RECHARGE_MAX_FAILURES = 3
+#: A free trial's card is charged when its balance falls below this, so the
+#: charge lands before the credit is too low to start a call.
+TRIAL_AUTO_CHARGE_THRESHOLD_CENTS = 100
+#: ``metadata.kind`` on a SetupIntent that saves a card without charging it.
+CARD_SETUP_KIND = "wallet_card"
+
+
+def auto_charge_minimum_cents() -> int:
+    """The least a saved card is charged automatically (platform setting, $5)."""
+    try:
+        dollars = int(getattr(settings, "AUTO_CHARGE_MINIMUM", 5) or 5)
+    except (TypeError, ValueError):
+        dollars = 5
+    return max(1, dollars) * 100
 
 NOT_AVAILABLE = "Pay As You Go is not available right now. Please try again later."
 NOT_CHARGED = (
@@ -226,6 +247,12 @@ async def _credit(
     if movement is None:
         return CreditResult(organization_id=organization_id, credited=False)
 
+    # Money paid in ends a free trial, whichever screen it was paid from: the
+    # workspace is on Pay As You Go from now on, so it stops getting the
+    # trial's reminders and its paid credit never expires with the trial.
+    if not activate and await _on_free_trial(db, organization_id):
+        activate = True
+
     activated_plan = None
     if activate:
         plan = await wallet_service.prepaid_plan(db)
@@ -377,17 +404,64 @@ def _is_topup_intent(intent: Any) -> bool:
     return _get(_get(intent, "metadata") or {}, "kind") == TOPUP_KIND
 
 
-async def _card_details(payment_method_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
-    """(brand, last4) of a saved card, for the "Visa ending 4242" line."""
+async def _card_details(
+    payment_method_id: Optional[str],
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """(brand, last4, fingerprint) of a saved card. Brand and last4 are for the
+    "Visa ending 4242" line; the fingerprint is the same for the same card
+    number on any account, which is how one card gets one free trial credit."""
     if not payment_method_id:
-        return None, None
+        return None, None, None
     try:
         method = await asyncio.to_thread(stripe.PaymentMethod.retrieve, payment_method_id)
         card = _get(method, "card") or {}
-        return _get(card, "brand"), _get(card, "last4")
+        return _get(card, "brand"), _get(card, "last4"), _get(card, "fingerprint")
     except Exception as exc:  # noqa: BLE001 — cosmetic; the card still works
         logger.warning(f"Could not read card details for {payment_method_id}: {exc}")
-        return None, None
+        return None, None, None
+
+
+async def _on_free_trial(db: AsyncSession, organization_id: uuid.UUID) -> bool:
+    """Is this workspace on a free trial (running, or in its grace days)?"""
+    subscription = await prepaid.current_subscription(db, organization_id)
+    return bool(
+        subscription is not None
+        and subscription.source == SOURCE_TRIAL
+        and subscription.status in (STATUS_TRIALING, STATUS_GRACE)
+    )
+
+
+async def _remember_card(
+    db: AsyncSession,
+    wallet: Wallet,
+    *,
+    payment_method_id: str,
+    brand: Optional[str],
+    last4: Optional[str],
+    fingerprint: Optional[str],
+) -> Optional[wallet_service.Movement]:
+    """Save a card on the wallet. Staged; the caller commits.
+
+    A free trial saving a card another workspace already earned free credit
+    with loses what is left of its own free credit (returned as the movement,
+    for the caller's follow-ups): one card, one free credit.
+    """
+    wallet.stripe_payment_method_id = payment_method_id
+    wallet.card_brand = brand
+    wallet.card_last4 = last4
+    wallet.card_fingerprint = fingerprint
+    wallet.auto_recharge_failures = 0
+    if await wallet_service.card_used_for_free_credit_elsewhere(
+        db, wallet.organization_id, fingerprint
+    ):
+        logger.info(
+            f"Card on org {wallet.organization_id} already earned free credit elsewhere; "
+            "forfeiting this workspace's free credit"
+        )
+        return await wallet_service.forfeit_free_credit(
+            db, wallet.organization_id, reason="card_already_used"
+        )
+    return None
 
 
 async def credit_stripe_intent(
@@ -417,10 +491,10 @@ async def credit_stripe_intent(
         payment_method = _get(payment_method, "id")
 
     # Network call, so before the wallet lock is taken.
-    brand = last4 = None
+    brand = last4 = fingerprint = None
     if save_card and payment_method:
         await _configure_stripe()
-        brand, last4 = await _card_details(payment_method)
+        brand, last4, fingerprint = await _card_details(payment_method)
 
     latest_charge = _get(intent, "latest_charge")
     details: Dict[str, Any] = {"provider": "stripe", "automatic": automatic}
@@ -444,6 +518,7 @@ async def credit_stripe_intent(
         automatic=automatic,
         details=details,
     )
+    forfeit = None
     if result.credited:
         wallet = await wallet_service.get_wallet(db, organization_id)
         # A card that just paid is a card that works: forget earlier declines.
@@ -452,9 +527,14 @@ async def credit_stripe_intent(
         if customer and isinstance(customer, str):
             wallet.stripe_customer_id = customer
         if save_card and payment_method:
-            wallet.stripe_payment_method_id = payment_method
-            wallet.card_brand = brand
-            wallet.card_last4 = last4
+            forfeit = await _remember_card(
+                db,
+                wallet,
+                payment_method_id=payment_method,
+                brand=brand,
+                last4=last4,
+                fingerprint=fingerprint,
+            )
             # The owner asked for auto-recharge with this top-up; it could
             # only be switched on once there was a card to charge.
             if (
@@ -466,6 +546,8 @@ async def credit_stripe_intent(
                 wallet.auto_recharge_attempted_at = None
     await db.commit()
     await run_followups(db, [result])
+    if forfeit is not None:
+        await wallet_notices.after_movement(db, forfeit)
     return result
 
 
@@ -685,6 +767,124 @@ async def after_refund(db: AsyncSession, movement: Optional[wallet_service.Movem
 
 
 # ---------------------------------------------------------------------------
+# Saving a card without a payment (Stripe SetupIntent)
+# ---------------------------------------------------------------------------
+
+
+async def start_card_setup(
+    db: AsyncSession, *, organization_id: uuid.UUID, user: User
+) -> Dict[str, Any]:
+    """Start saving a card for later automatic charges. Nothing is charged.
+
+    The browser confirms the returned client secret with Stripe (which runs
+    the bank's 3-D Secure check if there is one, so later charges can go
+    through without the customer present), then calls :func:`finish_card_setup`.
+    """
+    await _configure_stripe()
+    customer_id = await _stripe_customer(db, organization_id, user)
+    intent = await asyncio.to_thread(
+        lambda: stripe.SetupIntent.create(
+            customer=customer_id,
+            payment_method_types=["card"],
+            usage="off_session",
+            description=f"{settings.APP_NAME} card for call credit",
+            metadata={
+                "kind": CARD_SETUP_KIND,
+                "organization_id": str(organization_id),
+                "user_id": str(user.id),
+            },
+        )
+    )
+    return {"client_secret": _get(intent, "client_secret"), "setup_intent_id": _get(intent, "id")}
+
+
+async def finish_card_setup(
+    db: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    setup_intent_id: str,
+    auto_charge_cents: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Save the card from a confirmed SetupIntent on the wallet.
+
+    Nothing the browser says is trusted: the SetupIntent is re-read from
+    Stripe and must be a card setup for this workspace. Returns ``None`` when
+    it is not (the endpoint answers 404).
+
+    On a free trial this also switches automatic charging on (at least the
+    minimum charge, when the balance falls under $1): that is what the card is
+    for. Elsewhere it is switched on only when ``auto_charge_cents`` is given.
+    """
+    await _configure_stripe()
+    try:
+        intent = await asyncio.to_thread(stripe.SetupIntent.retrieve, setup_intent_id)
+    except stripe.error.InvalidRequestError:
+        return None
+    metadata = _get(intent, "metadata") or {}
+    if (
+        _get(metadata, "kind") != CARD_SETUP_KIND
+        or _get(metadata, "organization_id") != str(organization_id)
+    ):
+        return None
+    if _get(intent, "status") != "succeeded":
+        raise WalletError(
+            "Your card was not saved — your bank's verification was not completed. "
+            "Try again or use a different card."
+        )
+
+    payment_method = _get(intent, "payment_method")
+    if payment_method is not None and not isinstance(payment_method, str):
+        payment_method = _get(payment_method, "id")
+    if not payment_method:
+        raise WalletError("Your card was not saved. Please try again.")
+    brand, last4, fingerprint = await _card_details(payment_method)
+
+    on_trial = await _on_free_trial(db, organization_id)
+    minimum = auto_charge_minimum_cents()
+
+    wallet = await wallet_service.get_wallet(db, organization_id, create=True, lock=True)
+    previous = wallet.stripe_payment_method_id
+    customer = _get(intent, "customer")
+    if customer and isinstance(customer, str):
+        wallet.stripe_customer_id = customer
+    forfeit = await _remember_card(
+        db,
+        wallet,
+        payment_method_id=payment_method,
+        brand=brand,
+        last4=last4,
+        fingerprint=fingerprint,
+    )
+    if on_trial or auto_charge_cents:
+        wallet.auto_recharge_amount_cents = max(
+            int(auto_charge_cents or wallet.auto_recharge_amount_cents or minimum), minimum
+        )
+        if on_trial or not wallet.auto_recharge_threshold_cents:
+            wallet.auto_recharge_threshold_cents = TRIAL_AUTO_CHARGE_THRESHOLD_CENTS
+        wallet.auto_recharge_enabled = True
+        wallet.auto_recharge_attempted_at = None
+    auto_on = bool(wallet.auto_recharge_enabled)
+    await db.commit()
+
+    from app.services.billing.entitlements import invalidate_entitlements
+
+    invalidate_entitlements(organization_id)
+    if forfeit is not None:
+        await wallet_notices.after_movement(db, forfeit)
+    if previous and previous != payment_method:
+        await detach_card(previous)
+    if auto_on:
+        # Already under the threshold (spent, or free credit forfeited): charge now.
+        schedule_auto_recharge(organization_id)
+    return {
+        "saved": True,
+        "card_brand": brand,
+        "card_last4": last4,
+        "free_credit_forfeited": forfeit is not None,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Auto-recharge (Stripe only)
 # ---------------------------------------------------------------------------
 
@@ -764,7 +964,7 @@ async def run_auto_recharge(
         await db.commit()  # nothing changed; this only lets go of the lock
         return None
 
-    amount = int(wallet.auto_recharge_amount_cents)
+    amount = max(int(wallet.auto_recharge_amount_cents), auto_charge_minimum_cents())
     customer_id = wallet.stripe_customer_id
     payment_method_id = wallet.stripe_payment_method_id
     wallet_id = wallet.id

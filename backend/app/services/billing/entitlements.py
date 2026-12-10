@@ -130,6 +130,23 @@ class Entitlements:
         return self.billing.get("mode") == catalog.BILLING_PREPAID
 
     @property
+    def is_trial_credit(self) -> bool:
+        """A free trial whose calls are paid from free credit in the wallet.
+
+        Wallet-metered like Pay As You Go (``is_prepaid`` is true too), but it
+        is not the Pay As You Go *plan*: screens that mean "on Pay As You Go"
+        must check this as well.
+        """
+        return self.is_prepaid and bool(self.billing.get("trial"))
+
+    @property
+    def requires_card(self) -> bool:
+        """Must a saved card be on file before this workspace may call?"""
+        from app.core.config import settings
+
+        return self.is_trial_credit and bool(getattr(settings, "TRIAL_CARD_REQUIRED", True))
+
+    @property
     def is_trial(self) -> bool:
         """A trial remains a trial even when in grace or expired."""
         return self.source == SOURCE_TRIAL
@@ -360,7 +377,7 @@ class EntitlementService:
             # card is on file, so the plan's numbers and minutes would be ours
             # to pay for.
             if status in (STATUS_TRIALING, STATUS_GRACE):
-                document = catalog.TRIAL_ENTITLEMENTS
+                document = await self._trial_document(db)
             else:
                 document = plan.entitlements or catalog.entitlements_for_plan(plan.slug)
         else:
@@ -412,6 +429,23 @@ class EntitlementService:
             premium_multiplier=catalog.premium_multiplier(document),
             billing=catalog.billing_config(document) if catalog.is_prepaid(document) else {},
         )
+
+    @staticmethod
+    async def _trial_document(db: AsyncSession) -> Dict[str, Any]:
+        """The trial's entitlements, priced like Pay As You Go.
+
+        A trial's calls are paid from its wallet (free credit first) at the
+        Pay As You Go plan's rate, so a rate an admin changes in /admin/plans
+        applies to trials as well. Without a Pay As You Go plan the catalogue
+        defaults are used. The trial keeps its own number fee (none).
+        """
+        from app.services.billing import wallet as wallet_service
+
+        document = dict(catalog.TRIAL_ENTITLEMENTS)
+        trial_billing = dict(document.get("billing") or {})
+        payg = catalog.billing_config(wallet_service.plan_document(await wallet_service.prepaid_plan(db)))
+        document["billing"] = {**payg, **trial_billing}
+        return document
 
     # ---- Queries ----
 
@@ -606,6 +640,16 @@ class EntitlementService:
         if ent.is_prepaid and usage_limit == catalog.LIMIT_MINUTES:
             from app.services.billing import wallet as wallet_service
 
+            # A free trial calls on free credit only once a card is saved, so
+            # what it uses past that credit can be charged.
+            if ent.requires_card:
+                try:
+                    has_card = await wallet_service.has_saved_card(db, organization_id)
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.error(f"Could not read the saved card of org {organization_id}: {exc}")
+                    has_card = False
+                if not has_card:
+                    return False, "card_required"
             try:
                 funded = await wallet_service.can_start_call(db, organization_id, ent.billing)
             except Exception as exc:  # pragma: no cover - defensive

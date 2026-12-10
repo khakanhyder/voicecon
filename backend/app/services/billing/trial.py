@@ -304,6 +304,12 @@ async def grant_trial(
         payload={"trial_days": trial_days, "trial_end": utc_iso(trial_end)},
     )
 
+    # The trial's calls are paid from the wallet; it starts with free credit.
+    # Same transaction as the trial, so there is never a trial without it.
+    from app.services.billing import wallet as wallet_service
+
+    await wallet_service.grant_free_credit(db, organization_id, actor_id=user.id)
+
     await mark_onboarding_done(db, organization_id)
 
     return subscription

@@ -88,10 +88,14 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <P>
-          New customers may be eligible for one free trial, currently 14 days, with no payment method required.
-          During the trial, plan limits apply (for example, a limited number of call minutes, agents, knowledge
-          bases, workflows and team members), and some features, including purchasing phone numbers, are available only on paid
-          plans.
+          New customers may be eligible for one free trial, currently 14 days, that includes free call credit
+          (currently $5). Calls during the trial are paid from that credit at the Pay As You Go rate. You must add
+          a payment card before the trial&rsquo;s first call; it is not charged until the free credit runs low. From
+          then on, the card is charged automatically (currently at least $5 each time) and your workspace moves to
+          Pay As You Go. You can remove the card or switch automatic charging off at any time, after which calls
+          stop when your credit runs out. During the trial, plan limits apply (for example, a limited number of
+          agents, knowledge bases, workflows and team members), and some features, including purchasing phone
+          numbers, are available only on paid plans.
         </P>
         <P>
           When the trial ends, access to features that need a subscription stops until you choose a paid plan.
@@ -495,7 +499,7 @@ export default function TermsOfServicePage() {
       summary={
         <ul>
           <li>Voicecon is a business service for companies and the people who work in them.</li>
-          <li>Trials last 14 days with no card. Paid plans renew automatically until you cancel, and cancellation takes effect at the end of the billing period.</li>
+          <li>Trials last 14 days and include free call credit. A card is needed before the first call and is charged automatically only once that credit runs low. Paid plans renew automatically until you cancel, and cancellation takes effect at the end of the billing period.</li>
           <li>You own your data. We use it only to run the Service for you, and never to train AI models without your consent.</li>
           <li>You are responsible for complying with calling, recording, AI disclosure and privacy laws. No robocalls, spam or impersonation.</li>
           <li>AI output can be wrong, so test and monitor your agents. Voicecon can&apos;t be used to call emergency services.</li>

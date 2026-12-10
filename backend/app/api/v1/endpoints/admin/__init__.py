@@ -13,6 +13,7 @@ from . import (
     affiliate_applications,
     affiliates,
     billing,
+    emails,
     notifications,
     operations,
     organizations,
@@ -30,6 +31,7 @@ router.include_router(overview.router)
 router.include_router(settings.router)
 router.include_router(organizations.router)
 router.include_router(users.router)
+router.include_router(emails.router)
 router.include_router(billing.router)
 router.include_router(wallet.router)
 router.include_router(revenue.router)

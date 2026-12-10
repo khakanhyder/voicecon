@@ -89,8 +89,14 @@ async def update_my_profile(
     verified flow below (``UserUpdate`` has no ``email`` field).
     """
     updates = payload.model_dump(exclude_unset=True)
+    opt_in = updates.pop("marketing_opt_in", None)
     for field, value in updates.items():
         setattr(current_user, field, value)
+    if opt_in is not None:
+        from app.services.email import newsletter
+
+        # Through the helper, so the opt-in / opt-out time is recorded.
+        newsletter.set_opt_in(current_user, opt_in)
 
     await db.commit()
     await db.refresh(current_user)

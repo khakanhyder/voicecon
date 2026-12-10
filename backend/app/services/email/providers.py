@@ -102,6 +102,8 @@ class SMTPProvider(EmailProvider):
             mime["Reply-To"] = reply_to
         for name, value in TRANSACTIONAL_HEADERS.items():
             mime[name] = value
+        for name, value in (message.headers or {}).items():
+            mime[name] = value
         # Plain text first, HTML last: clients show the last part they support.
         mime.attach(MIMEText(_plain_text(message), "plain", "utf-8"))
         mime.attach(MIMEText(message.html, "html", "utf-8"))
@@ -156,6 +158,8 @@ class SendGridProvider(EmailProvider):
         if reply_to:
             mail.reply_to = ReplyTo(reply_to)
         for name, value in TRANSACTIONAL_HEADERS.items():
+            mail.add_header(Header(name, value))
+        for name, value in (message.headers or {}).items():
             mail.add_header(Header(name, value))
         client = SendGridAPIClient(settings.SENDGRID_API_KEY)
         client.send(mail)

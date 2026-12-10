@@ -517,7 +517,7 @@ function CheckoutForm({ config }: { config: BillingConfig }) {
       <p className="mt-3 text-[11px] text-slate-400">
         {trialUsed
           ? 'Your free trial has already been used — a free trial is available once per account. Choose a plan to continue.'
-          : 'The free trial needs no card and never charges you. When it ends, choose a plan to keep your agents running.'}
+          : 'The free trial includes free call credit. Add a card before your first call; it is only charged once the credit runs low. When the trial ends, choose a plan to keep your agents running.'}
       </p>
       )}
     </div>
@@ -652,7 +652,7 @@ function PrepaidCheckout() {
         <p className="mt-3 text-[11px] text-slate-400">
           {trialUsed
             ? 'Your free trial has already been used. Add credit to start making and answering calls.'
-            : 'The free trial needs no card and never charges you. You can add credit at any time afterwards.'}
+            : 'The free trial includes free call credit. Add a card before your first call; it is only charged once the credit runs low.'}
         </p>
       </div>
       )}

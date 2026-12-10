@@ -35,6 +35,8 @@ def _user_view(user: User, orgs: int = 0) -> dict:
         "full_name": user.full_name,
         "auth_provider": user.auth_provider,
         "is_active": user.is_active,
+        #: Opted in to newsletters and product updates.
+        "marketing_opt_in": bool(getattr(user, "marketing_opt_in", False)),
         #: active | disabled (by an admin) | deactivated (by the customer,
         #: recoverable until deletion_scheduled_at).
         "status": account_status(user),

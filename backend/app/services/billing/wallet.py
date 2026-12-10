@@ -39,6 +39,7 @@ from app.models.wallet import (
     NOTICE_LOW,
     NOTICE_NONE,
     TXN_ADJUSTMENT,
+    TXN_FREE_CREDIT,
     TXN_NUMBER_FEE,
     TXN_REFUND,
     TXN_TOPUP,
@@ -58,6 +59,13 @@ HOLD_KEY = "wallet_hold"
 #: Shown when a call cannot start because the wallet cannot pay for a minute.
 INSUFFICIENT_BALANCE = (
     "Your balance is too low to make or receive calls. Add credit to continue."
+)
+
+
+#: Shown when a free trial tries to call before saving a card.
+CARD_REQUIRED = (
+    "Add a card to start making and receiving calls. Your free credit is used "
+    "first; the card is only charged once it runs out."
 )
 
 
@@ -375,6 +383,122 @@ async def ledger_mismatches(db: AsyncSession, *, limit: int = 50) -> List[Dict[s
 
 
 # ---------------------------------------------------------------------------
+# Saved card and free trial credit
+# ---------------------------------------------------------------------------
+
+#: One grant per workspace, ever: the trial's start and the release migration
+#: (0042) share this key, so neither can add the credit twice.
+FREE_CREDIT_KEY = "free_credit:trial:{organization_id}"
+FREE_CREDIT_FORFEIT_KEY = "free_credit:forfeit:{organization_id}"
+
+
+async def has_saved_card(db: AsyncSession, organization_id: uuid.UUID) -> bool:
+    """Is a card saved that can be charged without the customer present?"""
+    value = (
+        await db.execute(
+            select(Wallet.stripe_payment_method_id).where(Wallet.organization_id == organization_id)
+        )
+    ).scalar_one_or_none()
+    return bool(value)
+
+
+def free_credit_cents() -> int:
+    """The free trial credit a new trial starts with, from the platform setting."""
+    from app.core.config import settings
+
+    try:
+        dollars = int(getattr(settings, "TRIAL_FREE_CREDITS", 0) or 0)
+    except (TypeError, ValueError):
+        dollars = 0
+    return max(0, dollars) * 100
+
+
+async def free_credit_granted(db: AsyncSession, organization_id: uuid.UUID) -> int:
+    """Cents of free trial credit this workspace was given (0 if none)."""
+    row = await find_transaction(db, FREE_CREDIT_KEY.format(organization_id=organization_id))
+    return int(row.amount_cents) if row is not None else 0
+
+
+async def grant_free_credit(
+    db: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    actor_id: Optional[uuid.UUID] = None,
+) -> Optional[Movement]:
+    """Put the free trial credit in the wallet. Staged, not committed.
+
+    Does nothing when the setting is 0 or the workspace already had it.
+    """
+    cents = free_credit_cents()
+    if cents <= 0:
+        return None
+    return await apply(
+        db,
+        organization_id,
+        amount_cents=cents,
+        type=TXN_FREE_CREDIT,
+        idempotency_key=FREE_CREDIT_KEY.format(organization_id=organization_id),
+        description="Free trial credit",
+        actor_type="user" if actor_id else "system",
+        actor_id=actor_id,
+        details={"reason": "trial_started"},
+        # Not looked up: this runs inside the transaction that starts the
+        # trial, before the trial is visible to the resolver.
+        low_balance_cents=0,
+    )
+
+
+async def card_used_for_free_credit_elsewhere(
+    db: AsyncSession, organization_id: uuid.UUID, fingerprint: Optional[str]
+) -> bool:
+    """Has this card been saved by another workspace that got free credit?
+
+    One card, one free credit: someone who opens several accounts with the
+    same card gets the free credit once.
+    """
+    if not fingerprint:
+        return False
+    other_orgs = (
+        await db.execute(
+            select(Wallet.organization_id).where(
+                Wallet.card_fingerprint == fingerprint,
+                Wallet.organization_id != organization_id,
+            )
+        )
+    ).scalars().all()
+    for other in other_orgs:
+        if await find_transaction(db, FREE_CREDIT_KEY.format(organization_id=other)) is not None:
+            return True
+    return False
+
+
+async def forfeit_free_credit(
+    db: AsyncSession, organization_id: uuid.UUID, *, reason: str
+) -> Optional[Movement]:
+    """Take back what is left of this workspace's free credit. Staged.
+
+    Never paid credit: the amount is the smaller of the grant and the balance.
+    """
+    granted = await free_credit_granted(db, organization_id)
+    if granted <= 0:
+        return None
+    balance = await balance_cents(db, organization_id)
+    amount = min(granted, max(0, balance))
+    if amount <= 0:
+        return None
+    return await apply(
+        db,
+        organization_id,
+        amount_cents=-amount,
+        type=TXN_FREE_CREDIT,
+        idempotency_key=FREE_CREDIT_FORFEIT_KEY.format(organization_id=organization_id),
+        description="Free credit already used with this card",
+        details={"reason": reason},
+        low_balance_cents=0,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Money reserved for calls in flight
 # ---------------------------------------------------------------------------
 #
@@ -549,6 +673,15 @@ async def reserve_for_call(
 
 
 __all__ = [
+    "CARD_REQUIRED",
+    "FREE_CREDIT_KEY",
+    "TXN_FREE_CREDIT",
+    "card_used_for_free_credit_elsewhere",
+    "forfeit_free_credit",
+    "free_credit_cents",
+    "free_credit_granted",
+    "grant_free_credit",
+    "has_saved_card",
     "HOLD_KEY",
     "INSUFFICIENT_BALANCE",
     "InsufficientBalance",

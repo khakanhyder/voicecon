@@ -314,6 +314,18 @@ class TrialOfferResponse(BaseModel):
     limits: Dict[str, int]
     #: Which checkout the pricing page should name ("stripe" or "polar").
     payment_provider: Optional[str]
+    #: Free call credit the trial starts with, in dollars (1 credit = $1).
+    free_credit: float = 0
+    #: Price of a call minute paid from that credit (the Pay As You Go rate).
+    per_minute: float = 0
+    #: A card must be saved before the first call.
+    card_required: bool = False
+
+
+def _settings():
+    from app.core.config import settings
+
+    return settings
 
 
 @public_router.get("/trial-offer", response_model=TrialOfferResponse)
@@ -344,6 +356,14 @@ async def get_trial_offer(db: AsyncSession = Depends(get_db)):
         plan_name=plan.name if plan else None,
         limits={k: int(v) for k, v in catalog.TRIAL_ENTITLEMENTS["limits"].items()},
         payment_provider=providers.active_provider(),
+        free_credit=wallet_service.from_cents(wallet_service.free_credit_cents()),
+        per_minute=float(
+            catalog.billing_config(
+                wallet_service.plan_document(await wallet_service.prepaid_plan(db))
+            ).get("per_minute")
+            or 0
+        ),
+        card_required=bool(_settings().TRIAL_CARD_REQUIRED),
     )
 
 
@@ -840,8 +860,13 @@ class EntitlementsResponse(BaseModel):
     #: from ``not trial_available``, which is also false while a trial is *running*.
     trial_used: bool = False
 
-    #: Pay As You Go: calls are paid for from the wallet below.
+    #: Calls are paid for from the wallet below: Pay As You Go, or a free
+    #: trial running on free credit (then ``trial_credit`` is true as well).
     prepaid: bool = False
+    #: A free trial paying for calls from its free credit. Not Pay As You Go.
+    trial_credit: bool = False
+    #: Calls are blocked until a card is saved (free trial).
+    card_required: bool = False
     #: The workspace's wallet balance, or ``None`` when it has never had one.
     wallet_balance: Optional[float] = None
     #: Prepaid and under the low-balance threshold (but not empty).
@@ -953,6 +978,8 @@ async def get_entitlements(
         trial_available=not ent.is_live and not trial_used,
         trial_used=trial_used,
         prepaid=ent.is_prepaid,
+        trial_credit=ent.is_trial_credit,
+        card_required=ent.requires_card and not (wallet and wallet.stripe_payment_method_id),
         wallet_balance=wallet_balance,
         wallet_low=wallet_low,
         wallet_empty=wallet_empty,

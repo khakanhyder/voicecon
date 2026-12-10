@@ -140,6 +140,16 @@ class Settings(BaseSettings):
     #: existing subscription always stays with the provider it was created on.
     PAYMENT_PROVIDER: str = "stripe"
 
+    # Free trial credit. A trial pays for its calls from the wallet, like Pay
+    # As You Go, starting from this many free dollars ("credits", $1 each).
+    # 0 gives no free credit. Changes apply to trials started afterwards.
+    TRIAL_FREE_CREDITS: int = 5
+    # A trial must save a card before its first call, so the card can be
+    # charged automatically once the free credit is used up.
+    TRIAL_CARD_REQUIRED: bool = True
+    # Smallest automatic card charge, in whole dollars.
+    AUTO_CHARGE_MINIMUM: int = 5
+
     @property
     def polar_configured(self) -> bool:
         return bool(self.POLAR_ACCESS_TOKEN) and "..." not in (self.POLAR_ACCESS_TOKEN or "")

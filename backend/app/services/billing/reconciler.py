@@ -115,6 +115,7 @@ async def reconcile_subscriptions(db: AsyncSession, *, now: Optional[datetime] =
     now = now or _utcnow()
     report = ReconcileReport()
 
+    await _convert_paid_trials(db, now, report)
     await _expire_trials(db, now, report)
     await _end_grace_periods(db, now, report)
     await _expire_dunning(db, now, report)
@@ -187,6 +188,58 @@ async def _reclaim_numbers(db: AsyncSession, now: datetime) -> None:
 
 
 # ---- Transitions ----
+
+
+async def _paid_trial_org_ids(db: AsyncSession, org_ids: Sequence[uuid.UUID]) -> set:
+    """Which of these workspaces have paid money into their wallet."""
+    if not org_ids:
+        return set()
+    from app.models.wallet import TXN_TOPUP, WalletTransaction
+
+    rows = await db.execute(
+        select(WalletTransaction.organization_id)
+        .where(
+            WalletTransaction.organization_id.in_(list(org_ids)),
+            WalletTransaction.type == TXN_TOPUP,
+            WalletTransaction.amount_cents > 0,
+        )
+        .distinct()
+    )
+    return set(rows.scalars().all())
+
+
+async def _convert_paid_trials(db: AsyncSession, now: datetime, report: ReconcileReport) -> None:
+    """A free trial that has paid for credit is on Pay As You Go.
+
+    A top-up made during a trial moves the workspace straight away
+    (``wallet_topups._credit``); this catches anyone that path missed — a
+    payment made before that rule existed, or a provider webhook that landed
+    while the plan was not on sale — so a paying customer never keeps getting
+    trial reminders or loses access when the trial's dates run out.
+    """
+    result = await db.execute(
+        select(Subscription).where(
+            Subscription.status.in_((STATUS_TRIALING, STATUS_GRACE)),
+            Subscription.source == SOURCE_TRIAL,
+        )
+    )
+    trials = list(result.scalars().all())
+    paid = await _paid_trial_org_ids(db, [t.organization_id for t in trials])
+    if not paid:
+        return
+
+    from app.services.billing import prepaid
+
+    for organization_id in paid:
+        try:
+            async with db.begin_nested():
+                subscription = await prepaid.activate(db, organization_id)
+            if subscription is not None:
+                invalidate_entitlements(organization_id)
+                report.plan_changes_applied += 1
+                logger.info(f"Moved paid trial org {organization_id} to Pay As You Go")
+        except Exception as exc:  # noqa: BLE001 — one workspace must not stop the sweep
+            logger.error(f"Could not move paid trial org {organization_id} to Pay As You Go: {exc}")
 
 
 async def _expire_trials(db: AsyncSession, now: datetime, report: ReconcileReport) -> None:
@@ -534,7 +587,13 @@ async def _send_trial_notices(
             Subscription.trial_end <= horizon,
         )
     )
-    for subscription in result.scalars().all():
+    subscriptions = list(result.scalars().all())
+    # Anyone who has paid for credit is a Pay As You Go customer, not a trial
+    # user, and must not be told their trial is ending.
+    paid = await _paid_trial_org_ids(db, [s.organization_id for s in subscriptions])
+    for subscription in subscriptions:
+        if subscription.organization_id in paid:
+            continue
         days_left = max(
             0, int((subscription.trial_end - now).total_seconds() // 86400) + 1
         )

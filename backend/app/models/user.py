@@ -87,6 +87,15 @@ class User(Base):
 
     # Timestamps
     email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Newsletter and product-update emails. Opt-in only: false until the user
+    # ticks the box at sign-up or turns it on in Settings, and every newsletter
+    # carries a one-click unsubscribe link that turns it back off. Account and
+    # billing emails are not affected by it.
+    marketing_opt_in: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    marketing_opt_in_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    marketing_opt_out_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(

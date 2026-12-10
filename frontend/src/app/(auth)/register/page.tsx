@@ -25,6 +25,8 @@ export default function RegisterPage() {
   })
   const [phone, setPhone] = useState<PhoneValue>({ country: DEFAULT_PHONE_COUNTRY, national: '' })
   const [error, setError] = useState('')
+  // Newsletters are opt-in: unticked unless the person ticks it.
+  const [marketingOptIn, setMarketingOptIn] = useState(false)
   //: Per-field messages, shown under the field they belong to. The form-level
   //: `error` above stays for things that belong to the form as a whole (a
   //: rejected verification code, a server refusal).
@@ -170,6 +172,7 @@ export default function RegisterPage() {
       // The person's own number — it goes on their user profile only.
       phone_number: phoneToE164(phone) ?? undefined,
       email_verification_token: verificationToken,
+      marketing_opt_in: marketingOptIn,
     })
   }
 
@@ -389,6 +392,20 @@ export default function RegisterPage() {
             <FieldError id="confirmPassword-error" message={errors.confirmPassword} />
           </div>
         </div>
+
+        <label className="flex cursor-pointer items-start gap-2.5 text-sm text-slate-700">
+          <input
+            type="checkbox"
+            name="marketing_opt_in"
+            checked={marketingOptIn}
+            onChange={(e) => setMarketingOptIn(e.target.checked)}
+            disabled={isRegistering}
+            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#243275] focus:ring-[#243275]"
+          />
+          <span>
+            Send me Voicecon news and product updates. You can unsubscribe at any time.
+          </span>
+        </label>
 
         {/* Submit */}
         <button

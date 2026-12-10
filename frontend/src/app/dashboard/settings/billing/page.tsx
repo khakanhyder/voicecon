@@ -26,6 +26,7 @@ import { ENTERPRISE, perMinute, planCardBullets, splitPlans, yearlySavingPercent
 import { WALLET_TRANSACTIONS_KEY, formatMoney, useWallet } from '@/lib/wallet';
 import { PaygPlanCard } from '@/components/billing/PaygPlanCard';
 import { TopUpModal } from '@/components/billing/TopUpModal';
+import { AddCardModal } from '@/components/billing/AddCardModal';
 import { WALLET_CARD_ID, WalletCard } from '@/components/billing/WalletCard';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -185,6 +186,8 @@ export default function BillingPage() {
   const queryClient = useQueryClient();
   const { data: wallet, refetch: refetchWallet, isFetching: walletFetching } = useWallet();
   const [topUp, setTopUp] = useState<{ activate: boolean } | null>(null);
+  // The "add a card" dialog: a free trial needs a saved card before calling.
+  const [addingCard, setAddingCard] = useState(false);
 
   const entitlements = useEntitlementStore((s) => s.entitlements);
   const refreshEntitlements = useEntitlementStore((s) => s.refresh);
@@ -378,7 +381,10 @@ export default function BillingPage() {
     const id = requestAnimationFrame(() =>
       document.getElementById(WALLET_CARD_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     );
+    // Sent here by "Add a card" (banner or blocked call): open the form too.
+    if (wallet?.card_required && canManage) setAddingCard(true);
     return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, walletShown]);
 
   // Arriving with #plans (from the "Choose a plan" banner elsewhere): wait for
@@ -425,7 +431,9 @@ export default function BillingPage() {
   const { subscriptions: visiblePlans, prepaid: paygPlan } = splitPlans(
     plans.filter((p) => p.is_active && p.is_public)
   );
-  const onPayg = !!entitlements?.prepaid;
+  // On the Pay As You Go *plan*. A free trial also pays from its wallet
+  // (`prepaid`), but it is still a trial.
+  const onPayg = !!entitlements?.prepaid && !entitlements?.trial_credit;
   const switchingToPayg = !!entitlements?.switching_to_prepaid;
   const yearlySaving = yearlySavingPercent(visiblePlans);
   const bulletsByPlanId: Record<string, string[]> = Object.fromEntries(
@@ -633,7 +641,10 @@ export default function BillingPage() {
             wallet={wallet}
             refreshing={walletFetching}
             onTopUp={() => setTopUp({ activate: false })}
-            onChanged={refreshWallet}
+            onAddCard={wallet.auto_recharge.supported ? () => setAddingCard(true) : undefined}
+            onChanged={async () => {
+              await Promise.all([refreshWallet(), refreshEntitlements()]);
+            }}
           />
         )}
 
@@ -1099,6 +1110,16 @@ export default function BillingPage() {
             // The plan may have just changed (a first top-up starts Pay As You
             // Go), so re-read everything, not only the balance.
             await Promise.all([fetchAll(), refreshWallet()]);
+          }}
+        />
+      )}
+      {addingCard && wallet && (
+        <AddCardModal
+          wallet={wallet}
+          onClose={() => setAddingCard(false)}
+          onSaved={async () => {
+            setAddingCard(false);
+            await Promise.all([refreshWallet(), refreshEntitlements()]);
           }}
         />
       )}

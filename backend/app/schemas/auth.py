@@ -61,6 +61,9 @@ class RegisterRequest(BaseModel):
         max_length=60,
         description="Affiliate referral code the visitor arrived with (?ref=), if any.",
     )
+    #: The "Send me news and product updates" box. Unticked unless the user
+    #: ticks it: newsletters are opt-in.
+    marketing_opt_in: bool = False
 
 
     @model_validator(mode="after")

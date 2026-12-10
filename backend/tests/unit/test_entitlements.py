@@ -90,6 +90,17 @@ def make_entitlements(**overrides) -> Entitlements:
 # ==================== effective_status ====================
 
 
+
+@pytest.fixture(autouse=True)
+def quiet_wallet_notices(monkeypatch):
+    """Trials draw on the wallet: capture its owner emails instead of sending them."""
+    from app.services.billing import wallet_notices
+
+    async def fake_notify(db, organization_id, **kwargs):
+        return None
+
+    monkeypatch.setattr(wallet_notices, "notify", fake_notify)
+
 @pytest.mark.unit
 @pytest.mark.billing
 class TestEffectiveStatus:
@@ -310,10 +321,14 @@ class TestCatalog:
         assert features[catalog.VIRTUAL_MEETINGS]
         assert features[catalog.OUTBOUND_CAMPAIGNS]
 
-    def test_trial_caps_consumption_hard(self):
-        """14 days and 30 minutes (pricing sheet, 29 Sep 2026)."""
+    def test_trial_pays_from_its_wallet(self):
+        """14 days; calls are paid from free credit in the wallet (2026-12-10),
+        not from a minute allowance."""
         limits = catalog.TRIAL_ENTITLEMENTS["limits"]
-        assert limits[catalog.LIMIT_MINUTES] == 30
+        assert limits[catalog.LIMIT_MINUTES] == catalog.UNLIMITED
+        assert catalog.is_prepaid(catalog.TRIAL_ENTITLEMENTS)
+        assert catalog.TRIAL_ENTITLEMENTS["billing"]["trial"] is True
+        assert catalog.TRIAL_ENTITLEMENTS["billing"]["number_monthly_fee"] == 0
         assert limits[catalog.LIMIT_AGENTS] == 1
         assert catalog.DEFAULT_TRIAL_DAYS == 14
         # Minutes are the unit; no document carries a per-call allowance.
@@ -477,15 +492,11 @@ class TestGuard:
         assert payload["used"] == 1
         assert payload["cap"] == 1
 
-    def test_trial_stops_at_its_minute_allowance(self):
-        """No card on file, so the 30 trial minutes are a hard stop."""
-        cap = catalog.TRIAL_ENTITLEMENTS["limits"][catalog.LIMIT_MINUTES]
-        assert_within_limit(make_entitlements(usage={catalog.LIMIT_MINUTES: cap - 1}), catalog.LIMIT_MINUTES)
-        with pytest.raises(EntitlementError) as exc:
-            assert_within_limit(
-                make_entitlements(usage={catalog.LIMIT_MINUTES: cap}), catalog.LIMIT_MINUTES
-            )
-        assert exc.value.payload["reason"] == REASON_LIMIT
+    def test_trial_has_no_minute_allowance_to_run_out(self):
+        """The wallet stops a trial, not a minute counter (see test_trial_credit)."""
+        assert_within_limit(
+            make_entitlements(usage={catalog.LIMIT_MINUTES: 10_000}), catalog.LIMIT_MINUTES
+        )
 
     def test_trial_may_not_buy_a_phone_number(self):
         """The one thing a card-free trial cannot do."""

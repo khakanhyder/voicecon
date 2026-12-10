@@ -116,6 +116,8 @@ export const API_ENDPOINTS = {
     `${API_BASE}/api/v1/billing/wallet/topup-session/${encodeURIComponent(id)}`,
   WALLET_AUTO_RECHARGE: `${API_BASE}/api/v1/billing/wallet/auto-recharge`,
   WALLET_CARD: `${API_BASE}/api/v1/billing/wallet/card`,
+  WALLET_CARD_SETUP: `${API_BASE}/api/v1/billing/wallet/card/setup`,
+  EMAIL_UNSUBSCRIBE: `${API_BASE}/api/v1/email/unsubscribe`,
 
   // Onboarding
   ONBOARDING_STATUS: `${API_BASE}/api/v1/onboarding/status`,

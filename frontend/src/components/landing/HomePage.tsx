@@ -73,7 +73,7 @@ export async function HomePage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData(describeHome(days), pricing.plans)) }}
       />
-      <Hero trialDays={days} />
+      <Hero trialDays={days} trial={pricing.trial} />
       <LogoStrip />
       <Pillars />
       <ProductTour />
@@ -85,7 +85,7 @@ export async function HomePage() {
       <Pricing pricing={pricing} />
       <BlogHighlights posts={posts ?? []} />
       <Faq trial={pricing.trial} />
-      <FinalCta trialDays={days} />
+      <FinalCta trialDays={days} trial={pricing.trial} />
     </MarketingShell>
   )
 }

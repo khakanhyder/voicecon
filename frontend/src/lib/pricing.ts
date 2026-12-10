@@ -53,6 +53,33 @@ export interface TrialOffer {
   plan_name?: string | null
   limits: Limits
   payment_provider: string | null
+  /** Free call credit the trial starts with, in dollars (1 credit = $1). */
+  free_credit?: number
+  /** Price of a call minute paid from that credit. */
+  per_minute?: number
+  /** A card must be saved before the trial's first call. */
+  card_required?: boolean
+}
+
+/** "$5 of free call credit"; null when the trial has none. */
+export function trialCreditAmount(trial: Pick<TrialOffer, 'free_credit'>): string | null {
+  const credit = trial.free_credit ?? 0
+  if (!(credit > 0)) return null
+  return `$${credit.toLocaleString('en-US', { maximumFractionDigits: 2 })} of free call credit`
+}
+
+/** "$5 of free call credit (about 17 minutes)"; null when the trial has none. */
+export function trialCreditLine(trial: Pick<TrialOffer, 'free_credit' | 'per_minute'>): string | null {
+  const amount = trialCreditAmount(trial)
+  if (!amount) return null
+  const rate = trial.per_minute ?? 0
+  const minutes = rate > 0 ? Math.floor(Math.round((trial.free_credit ?? 0) * 100) / Math.round(rate * 100)) : 0
+  return minutes > 0 ? `${amount} (about ${minutes} minutes)` : amount
+}
+
+/** How the trial treats cards, for a short trust line. */
+export function trialCardLine(trial: Pick<TrialOffer, 'card_required'>): string {
+  return trial.card_required ? 'No charge until your free credit runs out' : 'No credit card required'
 }
 
 export interface PricingData {
@@ -78,9 +105,12 @@ const FALLBACK: PricingData = {
     days: 14,
     limits: {
       agents: 1, phone_numbers: 1, knowledge_bases: 1, workflows: 2, team_members: 2, api_keys: 0,
-      minutes_per_month: 30, emails_per_month: 100, concurrent_calls: 2, custom_voices: 1,
+      minutes_per_month: -1, emails_per_month: 100, concurrent_calls: 2, custom_voices: 1,
     },
-    payment_provider: 'polar',
+    payment_provider: 'stripe',
+    free_credit: 5,
+    per_minute: 0.29,
+    card_required: true,
   },
   payg: {
     slug: 'payg',
@@ -494,13 +524,17 @@ export function paygBullets(plan: PricingPlan): string[] {
   ].filter(Boolean) as string[]
 }
 
-/** Bullet points for the card-free trial. */
+/** Bullet points for the free trial. */
 export function trialBullets(trial: TrialOffer): string[] {
   const l = trial.limits
   const minutes = l.minutes_per_month
+  const credit = trialCreditLine(trial)
   return [
-    `${trial.days} days, no credit card required`,
-    minutes === UNLIMITED ? 'Unlimited test minutes' : minutes > 0 ? `${count(minutes, 'call minute')} included` : null,
+    trial.card_required
+      ? `${trial.days} days; add a card to start calling, charged only after your free credit`
+      : `${trial.days} days, no credit card required`,
+    credit ??
+      (minutes === UNLIMITED ? null : minutes > 0 ? `${count(minutes, 'call minute')} included` : null),
     joinList([count(l.agents, 'agent'), count(l.knowledge_bases, 'knowledge base'), count(l.workflows, 'workflow')]),
     l.team_members === UNLIMITED ? 'Unlimited team members' : l.team_members ? `Up to ${count(l.team_members, 'team member')}` : null,
     'Every agent and workflow template',

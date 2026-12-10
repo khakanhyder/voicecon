@@ -40,6 +40,11 @@ function copyFor(body: EntitlementErrorBody): { title: string; message: string }
         title: 'Your balance is too low',
         message: body.detail,
       }
+    case 'card_required':
+      return {
+        title: 'Add a card to start calling',
+        message: body.detail,
+      }
     case 'subscription_inactive':
       return {
         title:
@@ -83,11 +88,13 @@ export function UpgradeDialog() {
 
   // Pay As You Go ran out of credit: the answer is a top-up, not another plan.
   const needsCredit = blocked.reason === 'insufficient_balance'
+  // A free trial must save a card before its first call.
+  const needsCard = blocked.reason === 'card_required'
 
   const goToBilling = () => {
     setBlocked(null)
     const billing = blocked.upgrade_url || '/dashboard/settings/billing'
-    router.push(needsCredit ? `${billing}#wallet` : billing)
+    router.push(needsCredit || needsCard ? `${billing}#wallet` : billing)
   }
 
   return (
@@ -150,7 +157,11 @@ export function UpgradeDialog() {
             onClick={goToBilling}
             className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600"
           >
-            {needsCredit
+            {needsCard
+              ? canManage
+                ? 'Add a card'
+                : 'View billing'
+              : needsCredit
               ? canManage
                 ? 'Add credit'
                 : 'View balance'

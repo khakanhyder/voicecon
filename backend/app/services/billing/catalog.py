@@ -222,9 +222,15 @@ DEFAULT_TRIAL_DAYS = 14
 # Deliberately generous on *capability*. Trials convert on feature discovery: a
 # user who never sees lead scoring has no reason to pick the expensive plan.
 #
-# Consumption is capped hard: 30 call minutes, with no
-# overage, because a trial has no card to bill (pricing sheet, 29 Sep 2026). A
-# trial also cannot buy a phone number: a number is a recurring charge at the
+# Consumption is paid for from the wallet, like Pay As You Go (2026-12-10): a
+# trial starts with free call credit (``settings.TRIAL_FREE_CREDITS``, $5) and
+# each minute is charged at the Pay As You Go rate. That replaced a 30-minute
+# allowance, which let anyone with their own Twilio or Telnyx account call for
+# free. A trial must also save a card before its first call
+# (``settings.TRIAL_CARD_REQUIRED``); once the free credit is spent the card
+# is charged and the workspace moves to Pay As You Go.
+#
+# A trial also cannot buy a phone number: a number is a recurring charge at the
 # carrier that outlives the trial. Restricting what costs us money rather than
 # what can be explored keeps the trial cheap to run and still worth evaluating.
 TRIAL_ENTITLEMENTS: Dict[str, Any] = {
@@ -256,13 +262,19 @@ TRIAL_ENTITLEMENTS: Dict[str, Any] = {
         LIMIT_TEAM_MEMBERS: 2,
         LIMIT_WORKFLOWS: 2,
         LIMIT_API_KEYS: 0,
-        LIMIT_MINUTES: 30,
+        # The wallet is the limit, not a minute allowance.
+        LIMIT_MINUTES: UNLIMITED,
         LIMIT_EMAILS: 100,
         LIMIT_CONCURRENT_CALLS: 2,
         LIMIT_CUSTOM_VOICES: 1,
     },
     "overage": {"allowed": False},
     "premium": {"multiplier": PREMIUM_MULTIPLIER},
+    # Wallet-metered. The rate, top-up bounds and low-balance mark are filled
+    # in from the Pay As You Go plan when entitlements are resolved, so a rate
+    # changed in /admin/plans applies to trials too. A trial cannot buy a
+    # Voicecon number, so it pays no number rent.
+    "billing": {"mode": "prepaid", "number_monthly_fee": 0, "trial": True},  # BILLING_PREPAID, defined below
 }
 
 # ---- Nothing live: expired trial, lapsed subscription, no subscription ----

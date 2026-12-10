@@ -33,6 +33,7 @@ from app.models.verification import VerificationCode
 from app.models.platform import PlatformSetting, AdminAuditLog
 from app.models.voice import CustomVoice
 from app.models.wallet import Wallet, WalletTransaction
+from app.models.email_campaign import EmailCampaign
 from app.models.blog import BlogCategory, BlogPost, BlogSlugRedirect
 from app.models.affiliate import (
     AffiliateProgram, Affiliate, AffiliateApplication, AffiliateClick, AffiliateReferral,
@@ -48,6 +49,8 @@ __all__ = [
     # Prepaid wallet (Pay As You Go)
     "Wallet",
     "WalletTransaction",
+    # Newsletters and direct emails sent from the admin console
+    "EmailCampaign",
     # Chat widget models
     "ChatWidget",
     "ChatSession",

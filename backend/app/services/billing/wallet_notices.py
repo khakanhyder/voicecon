@@ -127,7 +127,7 @@ async def after_movement(db: AsyncSession, movement: Optional[wallet_service.Mov
             subject="Your Voicecon balance has run out",
             heading="Your balance has run out",
             intro=(
-                "Your Pay As You Go balance is used up, so your agents have stopped "
+                "Your call credit is used up, so your agents have stopped "
                 "making and answering calls."
                 + (" We are topping it up from your saved card now." if auto_on else "")
             ),

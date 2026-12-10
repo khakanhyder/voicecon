@@ -4,8 +4,9 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { BadgeCheck, Ban, Unlock, LogOut, PlayCircle, RotateCcw, ShieldCheck, ShieldOff, Trash2 } from 'lucide-react'
-import { adminApi, type UserDetail, type UserRow } from '@/lib/admin'
+import { BadgeCheck, Ban, Mail, Send, Unlock, LogOut, PlayCircle, RotateCcw, ShieldCheck, ShieldOff, Trash2 } from 'lucide-react'
+import { adminApi, type EmailMessageBody, type UserDetail, type UserRow } from '@/lib/admin'
+import { EmailMessageFields, EmailPreviewButton, messageProblem } from '@/components/admin/EmailMessageFields'
 import {
   AdminButton,
   Badge,
@@ -102,11 +103,53 @@ function DeleteUserDialog({ user, onClose, onDeleted }: { user: UserRow | null; 
   )
 }
 
+function EmailUserDialog({ user, onClose }: { user: UserDetail | null; onClose: () => void }) {
+  const [message, setMessage] = useState<EmailMessageBody>({ subject: '', preview: '', body: '' })
+  const send = useMutation({
+    mutationFn: (u: UserDetail) => adminApi.emailUser(u.id, message),
+    onSuccess: (_r, u) => {
+      toast.success(`Email sent to ${u.email}`)
+      setMessage({ subject: '', preview: '', body: '' })
+      onClose()
+    },
+    onError: (e) => toast.error(errorText(e)),
+  })
+  const problem = messageProblem(message)
+  return (
+    <Dialog
+      open={!!user}
+      onClose={() => !send.isPending && onClose()}
+      wide
+      title={`Email ${user?.full_name || user?.email || 'user'}`}
+      description={
+        <>
+          Sent from Voicecon to <strong>{user?.email}</strong>. This is a direct message, so it is sent whether or not
+          they subscribed to the newsletter. It is recorded in the audit log and under Emails.
+        </>
+      }
+      footer={
+        <>
+          <span className="mr-auto">
+            <EmailPreviewButton message={message} kind="direct" disabled={!!problem || send.isPending} />
+          </span>
+          <AdminButton variant="ghost" disabled={send.isPending} onClick={onClose}>Cancel</AdminButton>
+          <AdminButton variant="primary" icon={Send} loading={send.isPending} disabled={!!problem} onClick={() => user && send.mutate(user)}>
+            Send email
+          </AdminButton>
+        </>
+      }
+    >
+      <EmailMessageFields value={message} onChange={setMessage} disabled={send.isPending} />
+    </Dialog>
+  )
+}
+
 function UserDrawer({ userId, onClose }: { userId: string; onClose: () => void }) {
   const qc = useQueryClient()
   const { data: user, isLoading } = useQuery({ queryKey: ['admin', 'user', userId], queryFn: () => adminApi.user(userId) })
   const [confirm, setConfirm] = useState<Confirm>(null)
   const [deleting, setDeleting] = useState<UserRow | null>(null)
+  const [emailing, setEmailing] = useState<UserDetail | null>(null)
 
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
@@ -124,6 +167,9 @@ function UserDrawer({ userId, onClose }: { userId: string; onClose: () => void }
 
   const actions = (u: UserDetail) => (
     <>
+      {u.status !== 'deactivated' && (
+        <AdminButton icon={Mail} onClick={() => setEmailing(u)}>Send email</AdminButton>
+      )}
       {u.locked_for_seconds > 0 && (
         <AdminButton icon={Unlock} onClick={() => act.mutate(() => adminApi.unlockUser(u.id))}>Unlock sign-in</AdminButton>
       )}
@@ -225,6 +271,7 @@ function UserDrawer({ userId, onClose }: { userId: string; onClose: () => void }
             <AccountStatus user={user} />
             {user.is_verified ? <Badge tone="success">Email verified</Badge> : <Badge tone="warning">Unverified</Badge>}
             {user.is_platform_admin && <Badge tone="brand">Platform admin</Badge>}
+            {user.marketing_opt_in && <Badge tone="info">Newsletter subscriber</Badge>}
             {user.locked_for_seconds > 0 && <Badge tone="danger">Locked {Math.ceil(user.locked_for_seconds / 60)} min</Badge>}
           </div>
           {user.status === 'deactivated' && (
@@ -275,6 +322,7 @@ function UserDrawer({ userId, onClose }: { userId: string; onClose: () => void }
         }
       />
       <DeleteUserDialog user={deleting} onClose={() => setDeleting(null)} onDeleted={onClose} />
+      <EmailUserDialog user={emailing} onClose={() => setEmailing(null)} />
     </Drawer>
   )
 }

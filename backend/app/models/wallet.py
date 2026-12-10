@@ -38,8 +38,11 @@ TXN_USAGE = "usage"              # call minutes
 TXN_NUMBER_FEE = "number_fee"    # monthly rent of a Voicecon phone number
 TXN_REFUND = "refund"            # a top-up refunded or charged back at the provider
 TXN_ADJUSTMENT = "adjustment"    # staff added or removed credit, with a reason
+TXN_FREE_CREDIT = "free_credit"  # the free trial's starting credit (or its forfeit)
 
-TRANSACTION_TYPES = (TXN_TOPUP, TXN_USAGE, TXN_NUMBER_FEE, TXN_REFUND, TXN_ADJUSTMENT)
+TRANSACTION_TYPES = (
+    TXN_TOPUP, TXN_USAGE, TXN_NUMBER_FEE, TXN_REFUND, TXN_ADJUSTMENT, TXN_FREE_CREDIT,
+)
 
 # ---- Low-balance notice levels ----
 # Which notice the owners have already had, so a notice is sent when a
@@ -86,6 +89,10 @@ class Wallet(Base):
     stripe_payment_method_id: Mapped[Optional[str]] = mapped_column(String(255))
     card_brand: Mapped[Optional[str]] = mapped_column(String(30))
     card_last4: Mapped[Optional[str]] = mapped_column(String(4))
+    #: Stripe's fingerprint of the card number: the same card saved on two
+    #: workspaces has the same value. Used so one card gets one free trial
+    #: credit, however many accounts it is added to.
+    card_fingerprint: Mapped[Optional[str]] = mapped_column(String(64), index=True)
 
     #: none | low | empty — see the NOTICE_* constants.
     notice_level: Mapped[str] = mapped_column(String(10), default=NOTICE_NONE, nullable=False)

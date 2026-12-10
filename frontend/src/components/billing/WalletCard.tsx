@@ -23,8 +23,8 @@ import {
   WALLET_TRANSACTIONS_KEY,
   formatMoney,
   formatSigned,
+  autoChargeProblem,
   minutesLeftLabel,
-  topupAmountProblem,
   walletService,
   type Wallet,
 } from '@/lib/wallet'
@@ -44,10 +44,12 @@ function AutoRechargePanel({
   wallet,
   canManage,
   onChanged,
+  onAddCard,
 }: {
   wallet: Wallet
   canManage: boolean
   onChanged: () => void
+  onAddCard?: () => void
 }) {
   const { confirm, ConfirmDialog } = useConfirm()
   const auto = wallet.auto_recharge
@@ -73,10 +75,17 @@ function AutoRechargePanel({
 
   if (!hasCard) {
     return (
-      <p className="text-[13px] font-poppins text-black/60">
-        To top up automatically when your balance runs low, add credit with your card and tick
-        &ldquo;Save this card and top up automatically&rdquo;.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[13px] font-poppins text-black/60">
+          Save a card to top up automatically when your balance runs low. Nothing is charged now.
+        </p>
+        {canManage && onAddCard && (
+          <Button variant="outline" onClick={onAddCard}>
+            <CreditCard className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            Add card
+          </Button>
+        )}
+      </div>
     )
   }
 
@@ -84,7 +93,7 @@ function AutoRechargePanel({
     const thresholdValue = Number(threshold)
     const amountValue = Number(amount)
     if (enabled) {
-      const problem = topupAmountProblem(amountValue, wallet.topup)
+      const problem = autoChargeProblem(amountValue, wallet)
       if (problem) return void toast.error(problem)
       if (!(thresholdValue >= 1)) {
         return void toast.error('Choose a balance of at least $1.00 to top up at.')
@@ -107,8 +116,9 @@ function AutoRechargePanel({
   const removeCard = async () => {
     const ok = await confirm({
       title: 'Remove saved card',
-      description:
-        'Remove this card? Auto-recharge will be switched off, and you will need to add credit yourself when your balance runs low.',
+      description: wallet.trial
+        ? 'Remove this card? On a free trial your agents can only make and take calls while a card is saved.'
+        : 'Remove this card? Auto-recharge will be switched off, and you will need to add credit yourself when your balance runs low.',
       confirmText: 'Remove card',
       cancelText: 'Keep card',
       isDestructive: true,
@@ -181,6 +191,11 @@ function AutoRechargePanel({
                 Switch off
               </Button>
             )}
+            {onAddCard && (
+              <Button variant="outline" onClick={onAddCard} disabled={busy}>
+                Change card
+              </Button>
+            )}
             <Button
               variant="outline"
               className="border-red-200 text-red-600 hover:bg-red-50"
@@ -191,7 +206,9 @@ function AutoRechargePanel({
             </Button>
           </div>
           <p className="mt-2 text-[12px] font-poppins text-black/50">
-            We charge this card for the amount above whenever your balance falls below the level you set.
+            We charge this card for the amount above whenever your balance falls below the level you
+            set. The smallest automatic charge is {formatMoney(wallet.auto_charge_minimum ?? 5)}.
+            {wallet.trial && ' The first charge ends your free trial and moves you to Pay As You Go.'}
           </p>
         </>
       ) : auto.enabled ? (
@@ -302,12 +319,15 @@ function History() {
 export function WalletCard({
   wallet,
   onTopUp,
+  onAddCard,
   onChanged,
   refreshing = false,
 }: {
   wallet: Wallet
   /** Open the top-up dialog. */
   onTopUp: () => void
+  /** Open the "add a card" dialog (saves a card without charging it). */
+  onAddCard?: () => void
   /** Settings changed here; refetch the wallet. */
   onChanged: () => void
   refreshing?: boolean
@@ -325,10 +345,12 @@ export function WalletCard({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 id="wallet-heading" className="text-[20px] font-bold font-poppins text-[#000000]">
-            Balance
+            {wallet.trial ? 'Free trial credit' : 'Balance'}
           </h2>
           <p className="mt-1 text-[14px] font-poppins text-black/60">
-            {wallet.on_plan
+            {wallet.trial
+              ? `Your free trial includes ${formatMoney(wallet.free_credit)} of call credit. Calls cost ${perMinute(wallet.per_minute)} a minute from it. When it runs low, your saved card is charged (at least ${formatMoney(wallet.auto_charge_minimum ?? 5)}) and you move to Pay As You Go.`
+              : wallet.on_plan
               ? `Calls cost ${perMinute(wallet.per_minute)} a minute and are paid for from this balance.`
               : wallet.switching_at
                 ? `You move to ${wallet.plan_name ?? 'Pay As You Go'} on ${formatDate(wallet.switching_at)}. From then, calls cost ${perMinute(wallet.per_minute)} a minute from this balance.`
@@ -366,7 +388,30 @@ export function WalletCard({
         </div>
       </div>
 
-      {wallet.on_plan && (wallet.is_empty || wallet.is_low) && (
+      {wallet.card_required && (
+        <div
+          role="status"
+          className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+        >
+          <div className="flex items-start gap-3">
+            <CreditCard className="mt-0.5 h-5 w-5 flex-shrink-0 text-amber-600" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">Add a card to start making and taking calls</p>
+              <p className="mt-1">
+                Nothing is charged now. Your free credit is used first; the card is only charged once
+                it runs low.
+              </p>
+            </div>
+          </div>
+          {canManage && onAddCard && (
+            <Button className="bg-[#106959] text-white hover:bg-[#0c5044]" onClick={onAddCard}>
+              Add card
+            </Button>
+          )}
+        </div>
+      )}
+
+      {wallet.on_plan && !wallet.card_required && (wallet.is_empty || wallet.is_low) && (
         <div
           role="status"
           className={`mt-4 flex items-start gap-3 rounded-lg border p-4 text-sm ${
@@ -393,8 +438,10 @@ export function WalletCard({
       )}
 
       <div className="mt-6 border-t border-slate-200 pt-5">
-        <h3 className="mb-2 text-[15px] font-semibold font-poppins text-[#000000]">Auto-recharge</h3>
-        <AutoRechargePanel wallet={wallet} canManage={canManage} onChanged={onChanged} />
+        <h3 className="mb-2 text-[15px] font-semibold font-poppins text-[#000000]">
+          {wallet.trial ? 'Card and automatic charge' : 'Auto-recharge'}
+        </h3>
+        <AutoRechargePanel wallet={wallet} canManage={canManage} onChanged={onChanged} onAddCard={onAddCard} />
       </div>
 
       <div className="mt-6 border-t border-slate-200 pt-5">

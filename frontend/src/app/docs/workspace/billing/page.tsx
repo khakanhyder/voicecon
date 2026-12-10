@@ -10,12 +10,25 @@ export default function BillingPage() {
     <DocPage href="/docs/workspace/billing">
       <H2 id="free-trial">The free trial</H2>
       <P>
-        A trial starts without a card and gives you a working workspace — build agents, run
-        workflows, connect integrations, and place calls.
+        A trial gives you a working workspace — build agents, run workflows, connect
+        integrations, and place calls — with free call credit to spend on them.
       </P>
       <UL>
-        <LI>No payment details required to start.</LI>
-        <LI>Attached to a plan, so you experience that plan&rsquo;s limits.</LI>
+        <LI>
+          <Strong>Free call credit.</Strong> The trial starts with $5 of credit. Calls are paid
+          from it at the Pay As You Go rate per minute.
+        </LI>
+        <LI>
+          <Strong>A card before the first call.</Strong> You can build without one, but agents
+          only make and take calls once a card is saved under Settings, Billing. Nothing is
+          charged then.
+        </LI>
+        <LI>
+          <Strong>Automatic top-up.</Strong> When the credit runs low, the card is charged (at
+          least $5) and the workspace moves to Pay As You Go, which has no monthly fee. That
+          ends the trial and its reminder emails.
+        </LI>
+        <LI>Attached to a plan, so you experience that plan&rsquo;s features.</LI>
         <LI>
           <Strong>Once per account.</Strong> The restriction is checked against more than one
           signal, so a second workspace or a new email will not reset it.

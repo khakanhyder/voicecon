@@ -26,6 +26,8 @@ export interface User {
   is_platform_admin?: boolean
   /** False for accounts that only sign in with Google or Apple. */
   has_password?: boolean
+  /** Receives newsletters and product updates (opt-in). */
+  marketing_opt_in?: boolean
   email_verified_at: string | null
   last_login_at: string | null
   created_at: string
@@ -40,6 +42,8 @@ export interface ProfileUpdate {
   avatar_url?: string | null
   timezone?: string | null
   language?: string | null
+  /** Newsletters and product updates. Account emails are not affected. */
+  marketing_opt_in?: boolean
 }
 
 export interface LoginCredentials {
@@ -56,6 +60,8 @@ export interface RegisterData {
   email_verification_token?: string
   /** Affiliate code the visitor arrived with; read from the `?ref=` cookie when omitted. */
   referral_code?: string
+  /** Ticked "Send me news and product updates" (opt-in, off by default). */
+  marketing_opt_in?: boolean
 }
 
 export interface SendCodeResult {

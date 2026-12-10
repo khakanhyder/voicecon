@@ -43,6 +43,17 @@ from app.services.billing.usage_tracker import UsageTracker
 pytestmark = [pytest.mark.unit, pytest.mark.billing]
 
 
+
+@pytest.fixture(autouse=True)
+def quiet_wallet_notices(monkeypatch):
+    """Trials draw on the wallet: capture its owner emails instead of sending them."""
+    from app.services.billing import wallet_notices
+
+    async def fake_notify(db, organization_id, **kwargs):
+        return None
+
+    monkeypatch.setattr(wallet_notices, "notify", fake_notify)
+
 @pytest_asyncio.fixture
 async def db() -> AsyncSession:
     engine = create_async_engine(
@@ -301,7 +312,8 @@ class TestMinuteMetering:
         (record,) = await minute_records(db, call.id)
         assert record.total_amount == 0
 
-    async def test_a_trial_never_prices_overage(self, db, org):
+    async def test_a_trial_is_priced_at_the_payg_rate_not_overage(self, db, org):
+        """A trial pays from its free credit at the pay-as-you-go rate."""
         await seed_default_plans(db)
         plans = await plans_by_slug(db)
         await subscribe(db, org, plans["growth"], trial=True, minutes_used=29)
@@ -310,14 +322,16 @@ class TestMinuteMetering:
         await UsageTracker.record_call_usage(db, call.id, org.id)
 
         (record,) = await minute_records(db, call.id)
-        assert record.total_amount == 0
+        payg = plans["payg"].entitlements["billing"]["per_minute"]
+        assert record.unit_price == Decimal(str(payg))
+        assert record.unit_price != plans["growth"].overage_rate_per_minute
 
-        # …and once the 30 minutes are gone, new calls are refused.
+        # Without a saved card a trial takes no calls at all.
         get_entitlement_service().invalidate(org.id)
         allowed, reason = await EntitlementService().check_runtime(
             db, org.id, catalog.INBOUND_CALLS
         )
-        assert (allowed, reason) == (False, "limit_exceeded")
+        assert (allowed, reason) == (False, "card_required")
 
 
 # ==================== Concurrent calls ====================

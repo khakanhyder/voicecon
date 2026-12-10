@@ -6,18 +6,26 @@ A single branded base layout wraps each email's body. Templates are kept inline
 adding a template string and a render helper.
 """
 from jinja2 import Environment, DictLoader
-from markupsafe import Markup
+import re
+
+from markupsafe import Markup, escape
+
+from app.core.config import settings
 
 BASE_LAYOUT = """
 <!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
 <body style="margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  {% if preheader %}<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all;font-size:1px;line-height:1px;color:#f1f5f9;">{{ preheader }}{% for _ in range(60) %}&#847;&zwnj;&nbsp;{% endfor %}</div>{% endif %}
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:32px 12px;">
     <tr><td align="center">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:14px;overflow:hidden;box-shadow:0 1px 3px rgba(15,23,42,0.08);">
-        <tr><td style="background:#0F6A59;padding:22px 28px;">
-          <span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:-0.01em;">{{ brand }}</span>
+        <tr><td bgcolor="#0F6A59" style="background:#0F6A59;padding:22px 28px;">
+          {% if logo_url %}<table role="presentation" cellpadding="0" cellspacing="0"><tr>
+            <td style="padding-right:10px;vertical-align:middle;"><img src="{{ logo_url }}" width="30" height="30" alt="" style="display:block;border:0;width:30px;height:30px;"></td>
+            <td style="vertical-align:middle;"><span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:-0.01em;">{{ brand }}</span></td>
+          </tr></table>{% else %}<span style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:-0.01em;">{{ brand }}</span>{% endif %}
         </td></tr>
         <tr><td style="padding:32px 28px 8px;">
           {{ body }}
@@ -39,7 +47,7 @@ INVITATION_BODY = """
 <h1 style="color:#0f172a;font-size:22px;font-weight:700;margin:0 0 12px;">You're invited to join {{ organization_name }}</h1>
 <p style="color:#334155;font-size:15px;line-height:1.6;margin:0 0 20px;">
   {{ inviter_line }} has invited you to join <strong>{{ organization_name }}</strong> on {{ brand }}
-  as a <strong>{{ role }}</strong>.
+  as {{ article }} <strong>{{ role }}</strong>.
 </p>
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
   <tr>
@@ -142,7 +150,7 @@ MEMBER_JOINED_BODY = """
 <h1 style="color:#0f172a;font-size:22px;font-weight:700;margin:0 0 12px;">{{ member_name }} joined {{ organization_name }}</h1>
 <p style="color:#334155;font-size:15px;line-height:1.6;margin:0 0 20px;">
   {{ greeting }}<strong>{{ member_name }}</strong>{% if member_email != member_name %} ({{ member_email }}){% endif %}
-  has accepted your invitation and joined <strong>{{ organization_name }}</strong> as a <strong>{{ role }}</strong>.
+  has accepted your invitation and joined <strong>{{ organization_name }}</strong> as {{ article }} <strong>{{ role }}</strong>.
 </p>
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
   <tr><td>
@@ -156,9 +164,24 @@ MEMBER_JOINED_BODY = """
 </p>
 """
 
+_TEXT = "color:#334155;font-size:15px;line-height:1.6;"
+
+MESSAGE_BODY = """
+{% if greeting %}<p style="{{ text_style }}margin:0 0 16px;">{{ greeting }}</p>{% endif %}
+{% for block in blocks %}
+{% if block.kind == 'h1' %}<h2 style="color:#0f172a;font-size:21px;font-weight:700;line-height:1.3;margin:28px 0 10px;">{{ block.html }}</h2>
+{% elif block.kind == 'h2' %}<h3 style="color:#0f172a;font-size:17px;font-weight:700;line-height:1.35;margin:22px 0 8px;">{{ block.html }}</h3>
+{% elif block.kind == 'list' %}<ul style="{{ text_style }}margin:0 0 16px;padding:0 0 0 22px;">{% for item in block.entries %}<li style="margin:0 0 6px;">{{ item }}</li>{% endfor %}</ul>
+{% elif block.kind == 'button' %}<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 24px;"><tr><td bgcolor="#0F6A59" style="border-radius:9px;background:#0F6A59;"><a href="{{ block.url }}" style="display:inline-block;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 26px;border-radius:9px;">{{ block.html }}</a></td></tr></table>
+{% else %}<p style="{{ text_style }}margin:0 0 16px;">{{ block.html }}</p>
+{% endif %}
+{% endfor %}
+"""
+
 _env = Environment(
     loader=DictLoader(
         {
+            "message": MESSAGE_BODY,
             "base": BASE_LAYOUT,
             "invitation": INVITATION_BODY,
             "verification_code": VERIFICATION_CODE_BODY,
@@ -176,9 +199,23 @@ _env = Environment(
 )
 
 
+def _article(word: str) -> str:
+    """"a" or "an" before a role name: an admin, an owner, a member, a viewer."""
+    return "an" if (word or "").strip()[:1].lower() in "aeiou" and word.strip() else "a"
+
+
+def email_logo_url() -> str | None:
+    """The logo in every email's header, served by the web app as a PNG
+    (Gmail and Outlook do not show SVG). ``None`` leaves the brand name alone."""
+    base = (settings.FRONTEND_URL or "").rstrip("/")
+    return f"{base}/brand/email-logo.png" if base else None
+
+
 def _wrap(body_html: str, footer: str, brand: str) -> str:
     # body_html was rendered (and escaped) by one of the body templates above.
-    return _env.get_template("base").render(body=Markup(body_html), footer=footer, brand=brand)
+    return _env.get_template("base").render(
+        body=Markup(body_html), footer=footer, brand=brand, logo_url=email_logo_url()
+    )
 
 
 def render_verification_code_email(
@@ -395,6 +432,7 @@ def render_invitation_email(
         organization_name=organization_name,
         inviter_line=inviter_line,
         role=role,
+        article=_article(role),
         accept_url=accept_url,
         reject_url=reject_url,
         expires_human=expires_human,
@@ -406,7 +444,7 @@ def render_invitation_email(
         brand=brand,
     )
     text = (
-        f"{inviter_line} invited you to join {organization_name} on {brand} as a {role}.\n\n"
+        f"{inviter_line} invited you to join {organization_name} on {brand} as {_article(role)} {role}.\n\n"
         f"Accept: {accept_url}\nDecline: {reject_url}\n\n"
         f"This invitation expires on {expires_human}."
     )
@@ -432,6 +470,7 @@ def render_member_joined_email(
         member_email=member_email,
         organization_name=organization_name,
         role=role,
+        article=_article(role),
         team_url=team_url,
     )
     html = _wrap(
@@ -441,8 +480,146 @@ def render_member_joined_email(
     )
     who = member_name if member_email == member_name else f"{member_name} ({member_email})"
     text = (
-        f"{greeting}{who} has accepted your invitation and joined {organization_name} as a {role}.\n\n"
+        f"{greeting}{who} has accepted your invitation and joined {organization_name} as {_article(role)} {role}.\n\n"
         f"View your team: {team_url}\n\n"
         f"You received this because you manage the {organization_name} workspace on {brand}."
     )
     return html, text, subject
+
+
+#: A whole line that is only ``[Button text](https://…)`` becomes a button.
+_BUTTON_LINE = re.compile(r"^\[([^\]\n]{1,80})\]\((https?://[^\s)]+)\)$")
+#: Inline ``[text](https://…)`` links, and bare web addresses.
+_INLINE_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)|(https?://[^\s<>\"'\[\]()]+)")
+_BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
+_HEADING = re.compile(r"^(#{1,2})\s+(.+)$")
+_BULLET = re.compile(r"^[-*•]\s+(.+)$")
+
+#: How to format a message, shown to the admin who writes one.
+FORMATTING_HELP = (
+    "# Heading, ## Smaller heading, - bullet point, **bold**, "
+    "[link text](https://…), and a line with only [Button text](https://…) becomes a button."
+)
+
+
+def _inline_html(text: str) -> Markup:
+    """One line of the admin's text as safe HTML: escaped first, then links
+    and **bold**. Only http(s) addresses ever become links."""
+    escaped = str(escape(text.strip()))
+    escaped = _BOLD.sub(r"<strong>\1</strong>", escaped)
+
+    def link(m: re.Match) -> str:
+        if m.group(3):
+            url = m.group(3)
+            return f'<a href="{url}" style="color:#0F6A59;">{url}</a>'
+        return f'<a href="{m.group(2)}" style="color:#0F6A59;">{m.group(1)}</a>'
+
+    return Markup(_INLINE_LINK.sub(link, escaped))
+
+
+def _inline_text(text: str) -> str:
+    """The same line for the plain-text copy: links as ``text (url)``."""
+    text = _BOLD.sub(r"\1", text.strip())
+    return re.sub(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)", r"\1 (\2)", text)
+
+
+def parse_message(body: str) -> list[dict]:
+    """Split the admin's text into blocks: headings, bullet lists, buttons and
+    paragraphs. A blank line ends a paragraph; single line breaks are kept."""
+    blocks: list[dict] = []
+    paragraph: list[str] = []
+    items: list[str] = []
+
+    def flush() -> None:
+        if paragraph:
+            blocks.append({"kind": "p", "lines": list(paragraph)})
+            paragraph.clear()
+        if items:
+            blocks.append({"kind": "list", "lines": list(items)})
+            items.clear()
+
+    for raw in (body or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        if not line:
+            flush()
+            continue
+        if heading := _HEADING.match(line):
+            flush()
+            blocks.append({"kind": "h1" if len(heading.group(1)) == 1 else "h2", "lines": [heading.group(2)]})
+        elif button := _BUTTON_LINE.match(line):
+            flush()
+            blocks.append({"kind": "button", "lines": [button.group(1)], "url": button.group(2)})
+        elif bullet := _BULLET.match(line):
+            if paragraph:
+                flush()
+            items.append(bullet.group(1))
+        else:
+            if items:
+                flush()
+            paragraph.append(line)
+    flush()
+    return blocks
+
+
+def _block_html(block: dict) -> dict:
+    kind = block["kind"]
+    if kind == "list":
+        return {"kind": kind, "entries": [_inline_html(i) for i in block["lines"]]}
+    if kind == "button":
+        return {"kind": kind, "html": escape(block["lines"][0]), "url": escape(block["url"])}
+    if kind == "p":
+        return {"kind": kind, "html": Markup("<br>").join(_inline_html(line) for line in block["lines"])}
+    return {"kind": kind, "html": _inline_html(block["lines"][0])}
+
+
+def _block_text(block: dict) -> str:
+    kind = block["kind"]
+    if kind == "list":
+        return "\n".join(f"- {_inline_text(i)}" for i in block["lines"])
+    if kind == "button":
+        return f"{block['lines'][0]}: {block['url']}"
+    if kind in ("h1", "h2"):
+        return _inline_text(block["lines"][0]).upper() if kind == "h1" else _inline_text(block["lines"][0])
+    return "\n".join(_inline_text(line) for line in block["lines"])
+
+
+def render_message_email(
+    *,
+    brand: str,
+    body: str,
+    greeting: str = "",
+    footer: str,
+    unsubscribe_url: str | None = None,
+    preview: str | None = None,
+    logo_url: str | None = None,
+) -> tuple[str, str]:
+    """Return (html, text) for a message an admin wrote by hand (a newsletter
+    or a direct email). ``body`` is plain text with the light formatting in
+    :data:`FORMATTING_HELP`; nothing in it is ever treated as HTML.
+
+    ``preview`` is the line inbox lists show after the subject (hidden in the
+    email itself); without one, mail apps show the start of the body.
+    """
+    blocks = parse_message(body)
+    html_body = _env.get_template("message").render(
+        greeting=greeting,
+        blocks=[_block_html(b) for b in blocks],
+        text_style=_TEXT,
+    )
+    footer_html = escape(footer)
+    if unsubscribe_url:
+        footer_html = Markup(
+            f'{footer_html} <a href="{escape(unsubscribe_url)}" style="color:#64748b;">Unsubscribe</a>'
+        )
+    html = _env.get_template("base").render(
+        body=Markup(html_body),
+        footer=footer_html,
+        brand=brand,
+        preheader=(preview or "").strip() or None,
+        logo_url=logo_url or email_logo_url(),
+    )
+    text = ((greeting + "\n\n") if greeting else "") + "\n\n".join(_block_text(b) for b in blocks)
+    text += f"\n\n--\n{footer}"
+    if unsubscribe_url:
+        text += f"\nUnsubscribe: {unsubscribe_url}"
+    return html, text + "\n"

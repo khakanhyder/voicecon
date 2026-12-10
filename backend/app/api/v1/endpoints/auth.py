@@ -339,6 +339,8 @@ async def register(
         phone_number=user_data.phone_number,
         is_verified=email_verified,
         email_verified_at=datetime.utcnow() if email_verified else None,
+        marketing_opt_in=bool(user_data.marketing_opt_in),
+        marketing_opt_in_at=datetime.utcnow() if user_data.marketing_opt_in else None,
     )
 
     db.add(user)

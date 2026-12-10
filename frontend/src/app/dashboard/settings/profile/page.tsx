@@ -17,6 +17,7 @@ import { QUERY_KEYS } from '@/lib/constants'
 import { getErrorMessage } from '@/lib/api'
 import { ChangeEmailDialog } from '@/components/settings/ChangeEmailDialog'
 import { DeactivateAccountDialog } from '@/components/settings/DeactivateAccountDialog'
+import { NewsletterPreference } from '@/components/settings/NewsletterPreference'
 import { PhoneInput } from '@/components/ui/phone-input'
 import { FieldError, errorInputClass, fieldErrorProps } from '@/components/ui/field-error'
 import { personNameError, validatePersonName } from '@/lib/validation'
@@ -329,6 +330,9 @@ export default function ProfileSettingsPage() {
           </Button>
         </div>
       </form>
+
+      {/* Newsletter */}
+      {user && <NewsletterPreference user={user} onChange={setUser} />}
 
       {/* Change Password */}
       <form onSubmit={handleChangePassword} className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">

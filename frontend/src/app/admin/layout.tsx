@@ -20,6 +20,7 @@ import {
   KeyRound,
   Layers,
   LogOut,
+  Mail,
   Menu,
   Newspaper,
   PenSquare,
@@ -63,6 +64,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { name: 'Organizations', href: '/admin/organizations', icon: Building2 },
       { name: 'Users', href: '/admin/users', icon: Users },
       { name: 'Billing', href: '/admin/billing', icon: CreditCard },
+      { name: 'Emails', href: '/admin/emails', icon: Mail },
     ],
   },
   {

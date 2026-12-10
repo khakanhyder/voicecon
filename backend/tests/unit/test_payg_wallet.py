@@ -688,11 +688,17 @@ class TestCallCharges:
         await db.refresh(call)
         assert call.billed_amount is None
 
-    async def test_a_trial_call_never_touches_a_wallet(self, db, org, owner):
+    async def test_a_trial_call_is_paid_from_its_credit(self, db, org, owner):
+        """Since 2026-12-10 a trial pays for calls from its wallet, at the
+        Pay As You Go rate (see test_trial_credit for the rest)."""
         await start_trial(db, org, owner)
         call = await make_call(db, org, owner, seconds=120)
         await UsageTracker.record_call_usage(db, call.id, org.id)
-        assert await ledger(db, org) == []
+        rows = await ledger(db, org)
+        assert [r.type for r in rows] == ["usage"]
+        assert rows[0].amount_cents == -wallet_service.call_cost_cents(
+            2, catalog.billing_config((await payg_plan(db)).entitlements)
+        )
 
     async def test_the_admins_rate_is_what_is_charged(self, db, org, owner):
         plan = await payg_plan(db)
@@ -979,11 +985,14 @@ class TestStripeTopups:
         assert await runtime_allows(db, org.id, catalog.INBOUND_CALLS) == (True, None)
         assert any("You're now on Pay As You Go" in n["subject"] for n in quiet_notices)
 
-    async def test_a_topup_without_activate_leaves_the_plan_alone(self, db, org, owner):
+    async def test_paying_during_a_trial_ends_the_trial(self, db, org, owner):
+        """Money paid in moves a trial to Pay As You Go even without
+        ``activate``: a paying customer must not get trial reminders."""
         trial = await start_trial(db, org, owner)
-        await wallet_topups.credit_stripe_intent(db, topup_intent(org, owner), actor=owner)
+        result = await wallet_topups.credit_stripe_intent(db, topup_intent(org, owner), actor=owner)
         await db.refresh(trial)
-        assert trial.source == SOURCE_TRIAL and trial.status == STATUS_TRIALING
+        assert result.activated_plan is not None
+        assert trial.source == SOURCE_WALLET and trial.status == STATUS_ACTIVE
         assert await balance(db, org) == 2500
 
     async def test_a_subscriber_can_top_up_but_keeps_the_plan_they_paid_for(self, db, org, owner):
@@ -1011,7 +1020,7 @@ class TestStripeTopups:
             return None
 
         async def card(_):
-            return "visa", "4242"
+            return "visa", "4242", "fp_1"
 
         monkeypatch.setattr(wallet_topups, "_configure_stripe", no_stripe)
         monkeypatch.setattr(wallet_topups, "_card_details", card)

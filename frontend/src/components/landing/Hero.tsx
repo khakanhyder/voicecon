@@ -2,9 +2,14 @@ import Image from 'next/image'
 import { ArrowRight, CheckCircle2 } from 'lucide-react'
 import { Accent, ROUTES, buttonClass } from './primitives'
 import { AppFrame, CallDetailScreen } from './mockups'
+import { type TrialOffer, trialCardLine, trialCreditAmount } from '@/lib/pricing'
 
-export function Hero({ trialDays }: { trialDays: number }) {
-  const trust = [`${trialDays}-day free trial`, 'No credit card required', 'Live on a real phone number']
+export function Hero({ trialDays, trial }: { trialDays: number; trial?: TrialOffer }) {
+  const trust = [
+    `${trialDays}-day free trial`,
+    (trial && trialCreditAmount(trial)) ?? (trial ? trialCardLine(trial) : 'No credit card required'),
+    'Live on a real phone number',
+  ]
   return (
     <section
       id="top"

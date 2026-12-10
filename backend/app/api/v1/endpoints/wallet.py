@@ -96,6 +96,15 @@ class WalletResponse(BaseModel):
 
     auto_recharge: AutoRechargeView
 
+    #: A free trial paying for calls from free credit (not Pay As You Go).
+    trial: bool = False
+    #: Free trial credit this workspace was given, in dollars (0 if none).
+    free_credit: float = 0
+    #: Calls are blocked until a card is saved.
+    card_required: bool = False
+    #: The least an automatic charge takes from the saved card.
+    auto_charge_minimum: float = 5
+
 
 class TransactionView(BaseModel):
     id: uuid.UUID
@@ -137,6 +146,15 @@ class TopupRequest(BaseModel):
     activate: bool = False
     #: Switch auto-recharge on with these settings once the card is saved.
     auto_recharge: Optional[AutoRechargeRequest] = None
+
+
+class CardSaveRequest(BaseModel):
+    """Finish saving a card the browser confirmed with Stripe."""
+
+    setup_intent_id: str = Field(..., min_length=4, max_length=255, pattern=r"^seti_")
+    #: Charge the card this much whenever the balance runs low. A free trial
+    #: gets automatic charging whether or not this is sent (at least the minimum).
+    auto_charge_amount: Optional[float] = Field(None, gt=0)
 
 
 class TopupConfirmRequest(BaseModel):
@@ -185,11 +203,28 @@ async def _require_plan(db: AsyncSession):
     return plan
 
 
+def _validated_auto_amount(amount: float, billing: dict) -> int:
+    """Cents of one automatic charge: at least the platform minimum ($5),
+    which may be lower than the smallest manual top-up."""
+    cents = wallet_service.to_cents(amount)
+    smallest = wallet_topups.auto_charge_minimum_cents()
+    _, largest = wallet_topups.topup_bounds(billing)
+    if cents < smallest:
+        raise WalletError(
+            f"An automatic charge must be at least {wallet_service.format_money(smallest)}."
+        )
+    if cents > largest:
+        raise WalletError(
+            f"An automatic charge can be at most {wallet_service.format_money(largest)}."
+        )
+    return cents
+
+
 def _validated_auto_recharge(request: AutoRechargeRequest, billing: dict) -> tuple[int, int]:
     """(threshold, amount) in cents for an auto-recharge that is being switched on."""
     if request.threshold is None or request.amount is None:
         raise WalletError("Choose when to top up and how much to add.")
-    amount = wallet_topups.validate_amount(request.amount, billing)
+    amount = _validated_auto_amount(request.amount, billing)
     threshold = wallet_service.to_cents(request.threshold)
     minimum, maximum = wallet_topups.topup_bounds(billing)
     if threshold < 100:
@@ -274,6 +309,10 @@ async def _view(db: AsyncSession, org_id: uuid.UUID) -> WalletResponse:
             card_brand=wallet.card_brand if wallet and wallet.stripe_payment_method_id else None,
             card_last4=wallet.card_last4 if wallet and wallet.stripe_payment_method_id else None,
         ),
+        trial=ent.is_trial_credit,
+        free_credit=wallet_service.from_cents(await wallet_service.free_credit_granted(db, org_id)),
+        card_required=ent.requires_card and not (wallet and wallet.stripe_payment_method_id),
+        auto_charge_minimum=wallet_service.from_cents(wallet_topups.auto_charge_minimum_cents()),
     )
 
 
@@ -496,10 +535,7 @@ async def set_auto_recharge(
             if not wallet_topups.auto_recharge_supported():
                 raise WalletError("Auto-recharge is not available right now.")
             if not wallet.stripe_payment_method_id:
-                raise WalletError(
-                    'Add credit with your card and tick "Save this card" first, '
-                    "then switch on auto-recharge."
-                )
+                raise WalletError("Add a card first, then switch on auto-recharge.")
             billing = await wallet_service.billing_for_org(db, org_id)
             threshold, amount = _validated_auto_recharge(request, billing)
             wallet.auto_recharge_threshold_cents = threshold
@@ -517,6 +553,55 @@ async def set_auto_recharge(
     if request.enabled:
         # Already under the new threshold: top up now rather than after the next call.
         wallet_topups.schedule_auto_recharge(org_id)
+    return await _view(db, org_id)
+
+
+@router.post("/card/setup")
+async def start_card_setup(
+    current_user: User = Depends(get_current_active_user),
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Start saving a card. Nothing is charged.
+
+    Returns a Stripe client secret; the browser confirms it with the card (and
+    the bank's check, if any) and then calls ``POST /card``.
+    """
+    if not wallet_topups.stripe_ready():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Payments are not available right now. Please try again shortly.",
+        )
+    return await wallet_topups.start_card_setup(db, organization_id=org_id, user=current_user)
+
+
+@router.post("/card", response_model=WalletResponse)
+async def save_card(
+    request: CardSaveRequest,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save the card the browser just confirmed with Stripe.
+
+    On a free trial this is what lets calls start, and it switches automatic
+    charging on: when the free credit runs low the card is charged (at least
+    the minimum, $5) and the workspace moves to Pay As You Go.
+    """
+    try:
+        auto_cents = None
+        if request.auto_charge_amount is not None:
+            billing = await wallet_service.billing_for_org(db, org_id)
+            auto_cents = _validated_auto_amount(request.auto_charge_amount, billing)
+        outcome = await wallet_topups.finish_card_setup(
+            db,
+            organization_id=org_id,
+            setup_intent_id=request.setup_intent_id,
+            auto_charge_cents=auto_cents,
+        )
+    except WalletError as exc:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=exc.public_message)
+    if outcome is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Card setup not found")
     return await _view(db, org_id)
 
 

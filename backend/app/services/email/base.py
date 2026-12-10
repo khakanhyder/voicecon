@@ -7,7 +7,7 @@ normalized ``EmailMessage``.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Optional
+from typing import Dict, Optional
 
 
 @dataclass
@@ -23,6 +23,9 @@ class EmailMessage:
     from_email: Optional[str] = None
     from_name: Optional[str] = None
     reply_to: Optional[str] = None
+    #: Extra headers for this message (e.g. List-Unsubscribe on a newsletter),
+    #: added after the transactional ones.
+    headers: Optional[Dict[str, str]] = None
 
 
 class EmailProvider(ABC):

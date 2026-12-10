@@ -248,6 +248,8 @@ export interface UserRow {
   deletion_scheduled_at: string | null
   is_verified: boolean
   is_platform_admin: boolean
+  /** Opted in to newsletters and product updates. */
+  marketing_opt_in?: boolean
   organizations: number
   locked_for_seconds: number
   created_at: string
@@ -829,6 +831,47 @@ export interface AffiliateReferral {
   earned: number
 }
 
+export interface NewsletterSubscriber {
+  id: string
+  email: string
+  full_name: string | null
+  opted_in_at: string | null
+  created_at: string | null
+}
+
+export type EmailCampaignStatus = 'sending' | 'sent' | 'partial' | 'failed'
+
+export interface EmailCampaign {
+  id: string
+  kind: 'newsletter' | 'direct'
+  subject: string
+  preview: string | null
+  body: string
+  status: EmailCampaignStatus
+  recipient_email: string | null
+  recipient_user_id: string | null
+  recipient_count: number
+  sent_count: number
+  failed_count: number
+  sent_by: string | null
+  created_at: string | null
+  finished_at: string | null
+}
+
+export interface EmailMessageBody {
+  subject: string
+  /** Plain text with light formatting: # heading, - bullet, **bold**, [text](url), a [Button](url) line. */
+  body: string
+  /** The line inbox lists show after the subject. */
+  preview?: string
+}
+
+export interface EmailPreview {
+  subject: string
+  html: string
+  text: string
+}
+
 // ---------- Client ----------
 
 export const adminApi = {
@@ -870,6 +913,26 @@ export const adminApi = {
   reactivateUser: (id: string) =>
     send<UserRow & { workspaces_restored: string[]; workspaces_skipped: string[] }>('post', `/users/${id}/reactivate`),
   deleteUser: (id: string) => send<{ ok: boolean; workspaces_deactivated: number }>('delete', `/users/${id}`),
+  /** Email one user directly, about their account. Sent whatever their newsletter choice. */
+  emailUser: (id: string, body: EmailMessageBody) => send<EmailCampaign>('post', `/users/${id}/email`, body),
+
+  subscribers: (params: Query) =>
+    get<Page<NewsletterSubscriber> & { all_users: number }>('/emails/subscribers', params),
+  /** Every current subscriber as CSV. */
+  async exportSubscribers(): Promise<Blob> {
+    const { data } = await apiClient.get(`${BASE}/emails/subscribers/export`, {
+      ...NO_WORKSPACE,
+      responseType: 'blob',
+    })
+    return data as Blob
+  },
+  /** The email as it will look, rendered for the signed-in admin; nothing is sent. */
+  previewEmail: (body: EmailMessageBody & { kind: 'newsletter' | 'direct' }) =>
+    send<EmailPreview>('post', '/emails/preview', body),
+  emailCampaigns: (params: Query) => get<Page<EmailCampaign>>('/emails/campaigns', params),
+  /** `test`: send only to the signed-in admin, as a preview. */
+  sendNewsletter: (body: EmailMessageBody & { test?: boolean }) =>
+    send<EmailCampaign | { test: true; sent_to: string }>('post', '/emails/newsletter', body),
 
   plans: () =>
     get<{ plans: Plan[]; stripe_configured: boolean; polar_configured: boolean; payment_provider: 'stripe' | 'polar' }>('/plans'),

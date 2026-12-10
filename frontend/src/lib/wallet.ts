@@ -10,7 +10,7 @@
  * (Polar) and the balance is credited by its webhook.
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Stripe } from '@stripe/stripe-js'
+import type { Stripe, StripeCardElement } from '@stripe/stripe-js'
 import { apiClient } from './api'
 import { API_ENDPOINTS } from './constants'
 
@@ -54,9 +54,24 @@ export interface Wallet {
   publishable_key: string | null
 
   auto_recharge: AutoRecharge
+
+  /** A free trial paying for calls from free credit (not Pay As You Go). */
+  trial: boolean
+  /** Free trial credit this workspace was given, in dollars (0 if none). */
+  free_credit: number
+  /** Calls are blocked until a card is saved. */
+  card_required: boolean
+  /** The least an automatic charge takes from the saved card. */
+  auto_charge_minimum: number
 }
 
-export type WalletTransactionType = 'topup' | 'usage' | 'number_fee' | 'refund' | 'adjustment'
+export type WalletTransactionType =
+  | 'topup'
+  | 'usage'
+  | 'number_fee'
+  | 'refund'
+  | 'adjustment'
+  | 'free_credit'
 
 export interface WalletTransaction {
   id: string
@@ -184,6 +199,34 @@ export const walletService = {
     return data
   },
 
+  /**
+   * Save a card for automatic charges, without charging it. Stripe runs the
+   * bank's check (3-D Secure) here if the bank wants one, so later charges can
+   * go through while the customer is away. Throws a customer-readable message
+   * when the card was not saved.
+   *
+   * On a free trial this is what lets calls start; the server also switches
+   * automatic charging on (at least `auto_charge_minimum`).
+   */
+  async saveCard(
+    stripe: Stripe,
+    card: StripeCardElement,
+    params: { auto_charge_amount?: number } = {}
+  ): Promise<Wallet> {
+    const { data: setup } = await apiClient.post<{ client_secret: string; setup_intent_id: string }>(
+      API_ENDPOINTS.WALLET_CARD_SETUP
+    )
+    const { error, setupIntent } = await stripe.confirmCardSetup(setup.client_secret, {
+      payment_method: { card },
+    })
+    if (error) throw new Error(error.message || 'Your card could not be saved.')
+    const { data } = await apiClient.post<Wallet>(API_ENDPOINTS.WALLET_CARD, {
+      setup_intent_id: setupIntent?.id ?? setup.setup_intent_id,
+      ...params,
+    })
+    return data
+  },
+
   async removeCard(): Promise<Wallet> {
     const { data } = await apiClient.delete<Wallet>(API_ENDPOINTS.WALLET_CARD)
     return data
@@ -232,6 +275,7 @@ export const TRANSACTION_LABELS: Record<string, string> = {
   number_fee: 'Phone number',
   refund: 'Refund',
   adjustment: 'Adjustment',
+  free_credit: 'Free credit',
 }
 
 /** "About 28 minutes of calls" for a balance, or null when minutes are free. */
@@ -263,5 +307,22 @@ export function topupAmountProblem(
   if (!Number.isFinite(amount) || amount <= 0) return 'Enter the amount you want to add.'
   if (amount < bounds.minimum) return `The smallest top-up is ${formatMoney(bounds.minimum)}.`
   if (amount > bounds.maximum) return `The largest single top-up is ${formatMoney(bounds.maximum)}.`
+  return null
+}
+
+/**
+ * Why an automatic-charge amount cannot be used; null when it can. Its floor
+ * is the platform's smallest automatic charge ($5), which may be lower than
+ * the smallest manual top-up.
+ */
+export function autoChargeProblem(
+  amount: number,
+  wallet: Pick<Wallet, 'auto_charge_minimum' | 'topup'>
+): string | null {
+  const minimum = wallet.auto_charge_minimum ?? wallet.topup.minimum
+  if (!Number.isFinite(amount) || amount <= 0) return 'Enter how much to charge each time.'
+  if (amount < minimum) return `An automatic charge must be at least ${formatMoney(minimum)}.`
+  if (amount > wallet.topup.maximum)
+    return `An automatic charge can be at most ${formatMoney(wallet.topup.maximum)}.`
   return null
 }

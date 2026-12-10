@@ -43,6 +43,8 @@ REASON_LIMIT = "limit_exceeded"
 REASON_READ_ONLY = "read_only"
 #: A prepaid (Pay As You Go) workspace whose wallet cannot pay for a minute.
 REASON_BALANCE = "insufficient_balance"
+#: A free trial has not saved a card yet (``Entitlements.requires_card``).
+REASON_CARD = "card_required"
 
 UPGRADE_URL = "/dashboard/settings/billing"
 
@@ -213,6 +215,12 @@ async def assert_balance(db, ent: Entitlements) -> None:
         return
     from app.services.billing import wallet as wallet_service
 
+    if ent.requires_card and not await wallet_service.has_saved_card(db, ent.organization_id):
+        raise EntitlementError(
+            message=wallet_service.CARD_REQUIRED,
+            reason=REASON_CARD,
+            entitlements=ent,
+        )
     if await wallet_service.can_start_call(db, ent.organization_id, ent.billing):
         return
     raise EntitlementError(
@@ -335,7 +343,7 @@ async def assert_runtime_allowed(
         ent = await resolve_entitlements(db, organization_id)
         if reason == REASON_FEATURE:
             assert_feature(ent, feature)
-        elif reason == REASON_BALANCE:
+        elif reason in (REASON_BALANCE, REASON_CARD):
             await assert_balance(db, ent)
         elif reason == REASON_LIMIT:
             from app.services.billing.entitlements import RUNTIME_USAGE_LIMITS

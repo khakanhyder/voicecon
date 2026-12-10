@@ -202,7 +202,7 @@ function PlanEditor({ plan, catalog, stripeConfigured, onClose }: { plan: Plan; 
           {([
             ['is_active', 'Available', 'New customers can choose it'],
             ['is_public', 'Shown on pricing page', 'Hidden plans can still be granted'],
-            ['is_trialable', 'Free trial allowed', 'Card-free trial on this plan'],
+            ['is_trialable', 'Free trial allowed', 'Free trial (with free call credit) on this plan'],
           ] as const).filter(([key]) => !(prepaid && key === 'is_trialable')).map(([key, label, hint]) => (
             <div key={key} className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 p-3">
               <div>
@@ -322,7 +322,7 @@ function TrialLengthPanel({ plans }: { plans: Plan[] }) {
           <Clock className="h-4 w-4 text-brand-600" /> Free trial
         </span>
       }
-      description="The plan a new card-free trial runs on and how long it lasts. Trial usage is capped by the trial limits, whatever the plan. Trials that have already started keep their plan and end date; use Extend trial on an organization to change one."
+      description="The plan a new free trial runs on and how long it lasts. Trial usage is paid from free call credit (Settings, Payments: Free trial credits) and capped by the trial limits, whatever the plan. Trials that have already started keep their plan and end date; use Extend trial on an organization to change one."
     >
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-48">

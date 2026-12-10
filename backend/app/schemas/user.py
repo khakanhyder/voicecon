@@ -41,6 +41,8 @@ class UserUpdate(BaseModel):
     avatar_url: Optional[str] = None
     timezone: Optional[str] = None
     language: Optional[str] = None
+    #: Newsletters and product updates (opt-in). Account emails are unaffected.
+    marketing_opt_in: Optional[bool] = None
 
 
 class PasswordChange(BaseModel):
@@ -126,6 +128,8 @@ class UserInDB(UserBase):
     has_password: bool = True
     email_verified_at: Optional[UTCDatetime] = None
     last_login_at: Optional[UTCDatetime] = None
+    #: Receives newsletters and product updates.
+    marketing_opt_in: bool = False
     created_at: UTCDatetime
     updated_at: UTCDatetime
 

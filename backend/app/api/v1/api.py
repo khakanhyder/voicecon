@@ -28,6 +28,7 @@ from app.api.v1.endpoints import (
     calls,
     chat,
     devices,
+    email_preferences,
     integrations,
     invitations,
     knowledge_base,
@@ -72,6 +73,8 @@ api_router.include_router(notifications.router, prefix="/notifications", tags=["
 api_router.include_router(devices.router, prefix="/devices", tags=["devices"])
 api_router.include_router(invitations.router, prefix="/invitations", tags=["invitations"])
 api_router.include_router(waitlist.router, prefix="/waitlist", tags=["waitlist"])
+# Newsletter unsubscribe links: no sign-in, a signed token instead.
+api_router.include_router(email_preferences.router, prefix="/email", tags=["email"])
 api_router.include_router(voice_stream.router, prefix="/voice", tags=["voice-stream"])
 
 # ---- Workspace management: finer, per-endpoint checks live in the module ----

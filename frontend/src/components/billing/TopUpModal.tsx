@@ -23,6 +23,7 @@ import { getErrorMessage } from '@/lib/api'
 import { getStripe, isStripeConfigured } from '@/lib/stripe'
 import { perMinute } from '@/lib/pricing'
 import {
+  autoChargeProblem,
   formatMoney,
   minutesFor,
   topupAmountProblem,
@@ -87,7 +88,7 @@ function CardTopup({ amount, problem, activate, busy, setBusy, onError, onSucces
     const autoAmount = Number(rechargeAmount || amount)
     const autoThreshold = Number(threshold)
     if (saveCard) {
-      const autoProblem = topupAmountProblem(autoAmount, wallet.topup)
+      const autoProblem = autoChargeProblem(autoAmount, wallet)
       if (autoProblem) return onError(`Auto-recharge: ${autoProblem}`)
       if (!(autoThreshold >= 1)) {
         return onError('Auto-recharge needs a balance of at least $1.00 to trigger on.')
@@ -423,7 +424,9 @@ export function TopUpModal({ wallet, activate = false, onClose, onSuccess, retur
             <p className="text-sm text-gray-600">
               {activate
                 ? `No monthly fee. Calls cost ${perMinute(wallet.per_minute)} a minute, paid from the credit you add.`
-                : `Calls cost ${perMinute(wallet.per_minute)} a minute, paid from your balance.`}
+                : wallet.trial
+                  ? `Adding credit ends your free trial and moves you to ${wallet.plan_name ?? 'Pay As You Go'}: no monthly fee, calls cost ${perMinute(wallet.per_minute)} a minute from your balance.`
+                  : `Calls cost ${perMinute(wallet.per_minute)} a minute, paid from your balance.`}
             </p>
           </div>
 

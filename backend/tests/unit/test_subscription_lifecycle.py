@@ -46,6 +46,17 @@ from app.services.billing.reconciler import reconcile_subscriptions
 pytestmark = [pytest.mark.unit, pytest.mark.billing]
 
 
+
+@pytest.fixture(autouse=True)
+def quiet_wallet_notices(monkeypatch):
+    """Trials draw on the wallet: capture its owner emails instead of sending them."""
+    from app.services.billing import wallet_notices
+
+    async def fake_notify(db, organization_id, **kwargs):
+        return None
+
+    monkeypatch.setattr(wallet_notices, "notify", fake_notify)
+
 @pytest_asyncio.fixture
 async def db() -> AsyncSession:
     """A throwaway SQLite database with the full schema."""
@@ -439,10 +450,15 @@ class TestResolution:
         assert not ent.within(catalog.LIMIT_EMAILS)
 
     async def test_runtime_check_lets_a_trial_keep_taking_calls(self, db, org, plan):
-        """Call count never stops a trial — only minutes or the trial ending."""
+        """Call count never stops a trial: only its credit, its card or its end."""
+        from app.services.billing import wallet as wallet_service
+
         subscription = await make_trial(db, org, plan, started_days_ago=1)
         subscription.current_period_calls = 10_000
         subscription.current_period_minutes = 5
+        await wallet_service.grant_free_credit(db, org.id)
+        wallet = await wallet_service.get_wallet(db, org.id, create=True)
+        wallet.stripe_payment_method_id = "pm_saved"
         await db.commit()
 
         service = EntitlementService()
@@ -454,12 +470,12 @@ class TestResolution:
         assert allowed is True
         assert reason is None
 
-    async def test_runtime_check_stops_a_trial_at_its_minutes(self, db, org, plan):
-        """The trial's 30 minutes are a hard stop: there is no card to bill."""
-        subscription = await make_trial(db, org, plan, started_days_ago=1)
-        subscription.current_period_minutes = catalog.TRIAL_ENTITLEMENTS["limits"][
-            catalog.LIMIT_MINUTES
-        ]
+    async def test_runtime_check_stops_a_trial_without_a_card(self, db, org, plan):
+        """Trial calls are paid from free credit, and only once a card is saved."""
+        from app.services.billing import wallet as wallet_service
+
+        await make_trial(db, org, plan, started_days_ago=1)
+        await wallet_service.grant_free_credit(db, org.id)
         await db.commit()
 
         service = EntitlementService()
@@ -469,7 +485,7 @@ class TestResolution:
         )
 
         assert allowed is False
-        assert reason == "limit_exceeded"
+        assert reason == "card_required"
 
     async def test_runtime_check_blocks_an_expired_account(self, db, org, plan):
         await make_trial(

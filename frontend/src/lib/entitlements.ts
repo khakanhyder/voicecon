@@ -159,8 +159,15 @@ export interface Entitlements {
   /** The one free trial has been spent — by this workspace or this person. */
   trial_used: boolean
 
-  /** Pay As You Go: calls are paid for from the wallet, not an allowance. */
+  /**
+   * Calls are paid for from the wallet, not an allowance: Pay As You Go, or a
+   * free trial running on free credit (then `trial_credit` is true too).
+   */
   prepaid?: boolean
+  /** A free trial paying for calls from free credit. Not the Pay As You Go plan. */
+  trial_credit?: boolean
+  /** Calls are blocked until a card is saved (free trial). */
+  card_required?: boolean
   /** The wallet balance; null when the workspace has never had a wallet. */
   wallet_balance?: number | null
   /** Prepaid and under the low-balance threshold, but not empty. */
@@ -184,6 +191,8 @@ export interface EntitlementErrorBody {
     | 'read_only'
     /** Pay As You Go: the wallet cannot pay for a call minute. */
     | 'insufficient_balance'
+    /** A free trial has not saved a card yet. */
+    | 'card_required'
   status: SubscriptionStatus
   current_plan: string | null
   current_plan_name: string | null
@@ -334,6 +343,20 @@ export function billingBanner(ent: Entitlements | null): BillingBanner | null {
           ? `Your agents keep running for ${days} more ${days === 1 ? 'day' : 'days'}, then pause and your phone number is released. Choose a plan to keep them on.`
           : 'Your agents are about to pause and your phone number released. Choose a plan to keep them on.',
       cta: 'Choose a plan',
+    }
+  }
+
+  // A free trial cannot call until a card is saved. Not dismissible: until
+  // then the agents do not answer.
+  if (ent.card_required) {
+    return {
+      key: 'card_required',
+      tone: 'warning',
+      dismissible: false,
+      target: 'wallet',
+      title: 'Add a card to start making and taking calls',
+      body: `Your free trial includes ${usd(ent.wallet_balance ?? 0)} of call credit. Nothing is charged now; the card is only charged once the credit runs low.`,
+      cta: 'Add a card',
     }
   }
 

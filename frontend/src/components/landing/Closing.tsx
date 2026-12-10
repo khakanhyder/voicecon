@@ -2,7 +2,17 @@ import { ArrowRight } from 'lucide-react'
 import { Accent, Logo, ROUTES, Section, SectionHeading, buttonClass } from './primitives'
 import { Reveal } from './Reveal'
 import { FaqList } from './FaqList'
-import { type TrialOffer, trialLimitsSentence } from '@/lib/pricing'
+import { type TrialOffer, trialCardLine, trialCreditAmount, trialCreditLine, trialLimitsSentence } from '@/lib/pricing'
+
+function trialAnswer(trial: TrialOffer, limits: string | null): string {
+  const credit = trialCreditLine(trial)
+  const start = `Create an account, add your company details and choose “Skip for now” on the pricing step to start a ${trial.days}-day trial.`
+  const includes = [credit, limits].filter(Boolean).join(', and ')
+  const card = trial.card_required
+    ? ' Calls are paid from the free credit at the Pay As You Go rate. Add a card before your first call: nothing is charged until the credit runs low, then the card is charged automatically and you move to Pay As You Go, with no monthly fee.'
+    : ' No credit card is needed.'
+  return `${start}${includes ? ` The trial includes ${includes}.` : ''}${card} Buying phone numbers requires a paid plan.`
+}
 
 function faqs(trial: TrialOffer) {
   const limits = trialLimitsSentence(trial)
@@ -37,7 +47,7 @@ function faqs(trial: TrialOffer) {
   },
   {
     q: 'How does the free trial work?',
-    a: `Create an account, add your company details and choose “Skip for now” on the pricing step to start a ${trial.days}-day trial with no credit card.${limits ? ` The trial includes ${limits}.` : ''} Buying phone numbers requires a paid plan.`,
+    a: trialAnswer(trial, limits),
   },
   {
     q: 'Can my team work in Voicecon together?',
@@ -82,7 +92,8 @@ export function Faq({ trial }: { trial: TrialOffer }) {
   )
 }
 
-export function FinalCta({ trialDays }: { trialDays: number }) {
+export function FinalCta({ trialDays, trial }: { trialDays: number; trial?: TrialOffer }) {
+  const credit = trial ? trialCreditAmount(trial) : null
   return (
     <section aria-labelledby="cta-title" className="relative px-4 py-20 sm:px-6 md:py-28">
       <Reveal className="relative mx-auto max-w-5xl overflow-hidden rounded-[2rem] border border-brand-300/25 bg-gradient-to-br from-[#1c5453] via-[#16403f] to-[#10302f] px-6 py-14 text-center shadow-[0_40px_120px_-40px_rgba(19,128,102,0.6)] sm:px-12 md:py-20">
@@ -100,7 +111,9 @@ export function FinalCta({ trialDays }: { trialDays: number }) {
           </h2>
           <p className="mx-auto mt-5 max-w-xl text-base leading-relaxed text-white/70 sm:text-lg">
             Start from a template, test it in your browser and connect a number when you&apos;re ready.{' '}
-            {trialDays} days free, no credit card.
+            {credit
+              ? `${trialDays} days free with ${credit}.`
+              : `${trialDays} days free. ${trial ? trialCardLine(trial) : 'No credit card required'}.`}
           </p>
           <div className="mt-9 flex flex-col items-stretch justify-center gap-3 sm:flex-row sm:items-center">
             <a href={ROUTES.register} className={buttonClass('primary', 'lg', 'group')}>

@@ -105,7 +105,7 @@ GROUPS: Tuple[SettingGroup, ...] = (
     SettingGroup("deepgram", "Deepgram", "Speech-to-text for live calls and agent test sessions.", "mic", "deepgram", "https://console.deepgram.com/"),
     SettingGroup("elevenlabs", "ElevenLabs", "Text-to-speech voices for agents.", "audio", "elevenlabs", "https://elevenlabs.io/app/settings/api-keys"),
     SettingGroup("twilio", "Twilio", "Platform telephony account: number purchases, calls and webhook signatures.", "phone", "twilio", "https://console.twilio.com/"),
-    SettingGroup("payments", "Payment provider", "Which provider new checkouts use. Existing subscriptions stay with the provider they started on. Only a provider whose keys are set can be selected.", "wallet"),
+    SettingGroup("payments", "Payments & free trial credit", "Which provider new checkouts use (existing subscriptions stay with the provider they started on; only a provider whose keys are set can be selected), the free trial's call credit, and automatic card charges.", "wallet"),
     SettingGroup("stripe", "Stripe", "Subscriptions, checkout and billing webhooks.", "card", "stripe", "https://dashboard.stripe.com/apikeys"),
     SettingGroup("polar", "Polar", "Merchant of Record: Polar hosts checkout, handles sales tax and holds the card relationship. Webhook URL: <API base URL>/api/v1/billing/webhooks/polar", "card", "polar", "https://polar.sh/docs/integrate/oat"),
     SettingGroup("email", "Email delivery", "How transactional email (verification codes, invites, billing notices) is sent.", "mail", "email"),
@@ -137,6 +137,9 @@ SPECS: Tuple[SettingSpec, ...] = (
     _S("VOICECON_NUMBER_RELEASE_GRACE_DAYS", "Days before an unpaid number is released", "twilio", "int", "How long a Voicecon number is held after its workspace stops paying. The owner is emailed first. 0 never releases automatically."),
     # Payments
     _S("PAYMENT_PROVIDER", "Active provider", "payments", "choice", "stripe: card form inside the app. polar: Polar-hosted checkout, no Stripe keys needed.", choices=("stripe", "polar")),
+    _S("TRIAL_FREE_CREDITS", "Free trial credits ($)", "payments", "int", "Free call credit a new free trial starts with, in dollars (1 credit = $1). Calls are charged at the Pay As You Go rate. 0 gives none. Applies to trials started after the change."),
+    _S("TRIAL_CARD_REQUIRED", "Card required on free trial", "payments", "bool", "A free trial must save a card before its first call. The card is charged automatically when the free credit runs out, and the workspace moves to Pay As You Go."),
+    _S("AUTO_CHARGE_MINIMUM", "Smallest automatic charge ($)", "payments", "int", "The least a saved card is charged when credit runs low, in dollars.", minimum=1),
     _S("POLAR_ACCESS_TOKEN", "Organization access token", "polar", "secret", "Scopes: checkouts:write, subscriptions:read, subscriptions:write, customer_sessions:write, products:read, products:write, orders:read.", placeholder="polar_oat_..."),
     _S("POLAR_WEBHOOK_SECRET", "Webhook signing secret", "polar", "secret", placeholder="whsec_..."),
     _S("POLAR_SERVER", "Environment", "polar", "choice", "Sandbox and production use different tokens and products.", choices=("sandbox", "production")),
